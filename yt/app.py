@@ -4,12 +4,15 @@ Flask web application — routes and API endpoints for the YT-MP3 downloader.
 import os
 import json
 import re
+import gzip
+import time
+import atexit
 import logging
 import zipfile
+import ipaddress
 import tempfile
 import mimetypes
 import threading
-import time
 from urllib.parse import quote as _url_quote
 from urllib.parse import urlsplit
 from logging.handlers import RotatingFileHandler
@@ -18,7 +21,7 @@ import hashlib
 import hmac
 from collections import defaultdict, deque
 
-from flask import Flask, render_template, request, jsonify, send_file, Response, g
+from flask import Flask, render_template, request, jsonify, send_file, send_from_directory, Response, g
 
 import config
 import engine
@@ -31,7 +34,9 @@ from halmblog import (
 # ─── App Setup ────────────────────────────────────────────────────────────────
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
-app.secret_key = os.urandom(24)
+app.secret_key = os.environ.get("APP_SECRET_KEY") or os.urandom(24)
+app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1 MB JSON bodies
+_START_TIME = time.time()
 
 # ─── Speed: gzip/brotli for pages + JSON, long cache for static files ───────
 try:
@@ -81,7 +86,7 @@ def _client_id(ip):
 
 
 # ─── Optional site password (set SITE_PASSWORD to turn on) ──────────────────
-_OPEN_PATHS = ("/api/settings", "/static/")
+_OPEN_PATHS = tuple(getattr(config, "SITE_OPEN_PATHS", ("/api/settings", "/static/")))
 
 
 @app.before_request
@@ -93,6 +98,99 @@ def _identify_visitor():
                             {"WWW-Authenticate": 'Basic realm="YT-MP3"'})
     g.client_id = _client_id(_client_ip())
     engine.current_client.set(g.client_id)
+
+
+@app.after_request
+def _harden_response(response):
+    """Security headers + gzip fallback (Flask-Compress covers normal cases)."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    try:
+        if (response.status_code == 200
+                and not response.direct_passthrough
+                and not response.is_streamed
+                and "Content-Encoding" not in response.headers
+                and "gzip" in (request.headers.get("Accept-Encoding") or "").lower()):
+            ctype = response.content_type or ""
+            if any(t in ctype for t in ("text/", "application/json", "application/javascript",
+                                        "application/manifest+json", "image/svg")):
+                data = response.get_data()
+                if len(data) > 500:
+                    response.set_data(gzip.compress(data, compresslevel=6))
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Vary"] = "Accept-Encoding"
+                    response.headers["Content-Length"] = str(len(response.get_data()))
+    except Exception:
+        pass
+    return response
+
+
+@app.errorhandler(400)
+@app.errorhandler(404)
+@app.errorhandler(405)
+@app.errorhandler(413)
+@app.errorhandler(429)
+def _json_http_error(e):
+    code = getattr(e, "code", 500)
+    messages = {
+        400: "Bad request", 404: "Not found", 405: "Method not allowed",
+        413: "Request too large", 429: "Too many requests",
+    }
+    return jsonify({"error": messages.get(code, "Request failed")}), code
+
+
+@app.errorhandler(500)
+def _internal_error(e):
+    app.logger.exception("Unhandled server error")
+    return jsonify({"error": "Internal server error"}), 500
+
+
+# ─── Validation helpers ───────────────────────────────────────────────────────
+def _parse_url(raw):
+    try:
+        parsed = urlsplit((raw or "").strip())
+    except (TypeError, ValueError):
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return parsed
+
+
+def _is_public_http_url(raw) -> bool:
+    """Allow http/https URLs but block localhost/private IPs (SSRF guard)."""
+    if not isinstance(raw, str):
+        return False
+    raw = raw.strip()
+    parsed = _parse_url(raw)
+    if not parsed or len(raw) > 2048 or parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "localhost" or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _clean_text(value, max_len=200) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:max_len]
+
+
+def _clamp_arg(name, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(request.args.get(name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+atexit.register(engine.shutdown)
 
 
 # ─── Rate limiting (per visitor, in memory) ─────────────────────────────────
@@ -148,16 +246,24 @@ def _my_task(task_id):
 os.makedirs(os.path.dirname(config.LOG_FILE), exist_ok=True)
 os.makedirs(config.DEFAULT_DOWNLOAD_DIR, exist_ok=True)
 
-# Logging
-handler = RotatingFileHandler(config.LOG_FILE, maxBytes=5_000_000, backupCount=3)
+# Logging — attach the rotating file handler to every app logger
+handler = RotatingFileHandler(config.LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
 handler.setLevel(getattr(logging, config.LOG_LEVEL))
-formatter = logging.Formatter("[%(asctime)s] %(levelname)s in %(module)s: %(message)s")
+formatter = logging.Formatter("[%(asctime)s] %(levelname)s in %(name)s: %(message)s")
 handler.setFormatter(formatter)
-app.logger.addHandler(handler)
-logging.getLogger("engine").addHandler(handler)
-halmblog_logger = logging.getLogger("halmblog")
-halmblog_logger.addHandler(handler)
-halmblog_logger.setLevel(logging.INFO)
+root_logger = logging.getLogger()
+root_logger.setLevel(getattr(logging, config.LOG_LEVEL))
+for logger_name in ("", "engine", "halmblog", "halmblog_client", "cache_db", "app"):
+    lg = logging.getLogger(logger_name) if logger_name else root_logger
+    if handler not in lg.handlers:
+        lg.addHandler(handler)
+logging.getLogger("halmblog").setLevel(logging.INFO)
+stream_handler = logging.StreamHandler()
+stream_handler.setFormatter(formatter)
+if stream_handler not in root_logger.handlers and not any(
+        isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler)
+        for h in root_logger.handlers):
+    root_logger.addHandler(stream_handler)
 
 # ─── Download cleanup (public server: never keep files around) ──────────────
 # Files are deleted right after the user saves them (see stream_and_delete).
@@ -239,7 +345,8 @@ def _start_prewarm():
     time.sleep(3)   # let the server finish starting before hitting the network
     engine.prewarm_cache(_TRENDING_QUERIES)
 
-threading.Thread(target=_start_prewarm, daemon=True, name="cache-prewarm").start()
+if not config.DISABLE_BACKGROUND_JOBS:
+    threading.Thread(target=_start_prewarm, daemon=True, name="cache-prewarm").start()
 
 # ─── Ghana Music Auto-Update ──────────────────────────────────────────────────
 def _start_ghana_cache():
@@ -314,7 +421,10 @@ def _start_ghana_cache():
                 app.logger.debug("Deep crawler error: %s", e)
     threading.Thread(target=_deep_auto_crawler, daemon=True, name="ghana-deep-crawler").start()
 
-threading.Thread(target=_start_ghana_cache, daemon=True, name="ghana-cache-build").start()
+if not config.DISABLE_BACKGROUND_JOBS:
+    threading.Thread(target=_start_ghana_cache, daemon=True, name="ghana-cache-build").start()
+else:
+    app.logger.info("Background jobs disabled (DISABLE_BACKGROUND_JOBS=1)")
 
 
 
@@ -325,7 +435,46 @@ threading.Thread(target=_start_ghana_cache, daemon=True, name="ghana-cache-build
 def index():
     """Main page — the downloader UI."""
     return render_template("index.html", default_quality=config.DEFAULT_QUALITY,
-                           asset_version=ASSET_VERSION)
+                           asset_version=ASSET_VERSION, version=config.VERSION)
+
+
+@app.route("/sw.js")
+def service_worker():
+    resp = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+    resp.headers["Service-Worker-Allowed"] = "/"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    return send_from_directory(app.static_folder, "manifest.webmanifest",
+                               mimetype="application/manifest+json")
+
+
+@app.route("/api/health")
+def api_health():
+    """Public health/status endpoint (no auth) for monitoring."""
+    import shutil as _shutil
+    cache_age = None
+    try:
+        cache_age = round(time.time() - os.path.getmtime(config.LOG_FILE), 1)
+    except OSError:
+        pass
+    try:
+        disk_free = _shutil.disk_usage(config.DEFAULT_DOWNLOAD_DIR).free
+    except OSError:
+        disk_free = None
+    return jsonify({
+        "status": "ok",
+        "version": config.VERSION,
+        "uptime_seconds": round(time.time() - _START_TIME, 1),
+        "queue_size": engine.queue_size(),
+        "cache_songs": get_total_songs(),
+        "cache_age_seconds": cache_age,
+        "disk_free_bytes": disk_free,
+        "background_jobs": not config.DISABLE_BACKGROUND_JOBS,
+    })
 
 
 # ─── API Routes ───────────────────────────────────────────────────────────────
@@ -335,18 +484,27 @@ def api_download():
     """Start a download for one or more URLs. Handles single videos and playlists."""
     data = request.get_json(silent=True) or {}
     urls = data.get("urls", [])
-    quality = data.get("quality", config.DEFAULT_QUALITY)
+    quality = str(data.get("quality", config.DEFAULT_QUALITY))
     # Public site: never let the browser choose where files are written.
     output_dir = config.DEFAULT_DOWNLOAD_DIR
     trim_start = data.get("trim_start", None)
     trim_end = data.get("trim_end", None)
     dl_type = data.get("dl_type", "audio")
 
-    if not urls:
-        return jsonify({"error": "No URLs provided"}), 400
+    if not isinstance(urls, list):
+        return jsonify({"error": "urls must be a list"}), 400
+    cleaned = []
+    for u in urls:
+        if isinstance(u, str) and _is_public_http_url(u):
+            cleaned.append(u.strip())
+    if not cleaned:
+        return jsonify({"error": "No valid URLs provided"}), 400
+    cleaned = cleaned[:config.MAX_TASKS_PER_REQUEST]
     blocked = _download_guard()
     if blocked:
         return blocked
+    if engine.queue_size() + len(cleaned) > config.MAX_QUEUE_SIZE:
+        return jsonify({"error": "Server queue is full — try again shortly"}), 429
 
     if dl_type not in ["audio", "video"]:
         dl_type = "audio"
@@ -358,13 +516,14 @@ def api_download():
         if quality not in config.QUALITY_OPTIONS:
             quality = config.DEFAULT_QUALITY
 
+    if (trim_start not in (None, "") and not engine.validate_trim(trim_start)) or \
+       (trim_end not in (None, "") and not engine.validate_trim(trim_end)):
+        return jsonify({"error": "Invalid trim time — use mm:ss or hh:mm:ss"}), 400
+    trim_start = engine.validate_trim(trim_start)
+    trim_end = engine.validate_trim(trim_end)
+
     all_tasks = []
-    for url in urls:
-        url = url.strip()
-        if not url:
-            continue
-        # start_download always returns a list
-        # (one item for single video, N items for a playlist)
+    for url in cleaned:
         task_list = engine.start_download(url, output_dir, quality, trim_start, trim_end, dl_type=dl_type)
         all_tasks.extend([t.to_dict() for t in task_list])
 
@@ -382,11 +541,15 @@ def api_playlist_info():
     if blocked:
         return blocked
     data = request.get_json(silent=True) or {}
-    url = data.get("url", "").strip()
+    url = _clean_text(data.get("url", ""), 2048)
     if not url:
         return jsonify({"error": "No URL provided"}), 400
+    if not _is_public_http_url(url):
+        return jsonify({"error": "Invalid URL"}), 400
 
     info = engine.probe_url(url)
+    if info.get("error"):
+        info["error"] = "Could not retrieve info"
     return jsonify(info)
 
 
@@ -437,6 +600,39 @@ def api_remove(task_id):
     return jsonify({"error": "Task not found"}), 404
 
 
+@app.route("/api/task/<task_id>/retry", methods=["POST"])
+def api_retry(task_id):
+    """Re-queue a failed/finished task with its original parameters."""
+    task = _my_task(task_id)
+    if not task:
+        return jsonify({"error": "Task not found"}), 404
+    blocked = _download_guard()
+    if blocked:
+        return blocked
+    tasks = engine.retry_task(task_id)
+    if not tasks:
+        return jsonify({"error": "Task not found"}), 404
+    return jsonify({"success": True, "tasks": [t.to_dict() for t in tasks]})
+
+
+@app.route("/api/stream/<task_id>")
+def api_stream(task_id):
+    """Inline audio/video preview with HTTP Range support (no deletion)."""
+    task = _my_task(task_id)
+    path = None
+    filename = task_id
+    if task and task.filepath and os.path.isfile(task.filepath):
+        path, filename = task.filepath, task.filename or task_id
+    else:
+        history_entry = next((i for i in engine.get_history(g.client_id)
+                              if i.get("id") == task_id), None)
+        if history_entry and history_entry.get("filepath") and os.path.isfile(history_entry["filepath"]):
+            path, filename = history_entry["filepath"], history_entry.get("filename") or task_id
+    if not path:
+        return jsonify({"error": "File not found"}), 404
+    return _serve_range(path, filename, disposition="inline")
+
+
 @app.route("/api/search", methods=["POST"])
 def api_search():
     """Search YouTube for videos."""
@@ -472,14 +668,14 @@ def api_ghana_music():
     On first call (empty cache) triggers a build; afterwards serves from JSON file.
     """
     try:
-        page = request.args.get("page", 1, type=int)
-        limit = request.args.get("limit", 20, type=int)
+        page = _clamp_arg("page", 1, 100000, 1)
+        limit = _clamp_arg("limit", 1, 100, 20)
         force = request.args.get("force", "").lower() == "true"
         songs = get_ghana_songs_cached(page=page, limit=limit, force_raw=force)
         return jsonify({"songs": songs})
     except Exception as e:
         app.logger.error("Ghana music cache failed: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Could not load Ghana music"}), 500
 
 
 @app.route("/api/ghana-music/info")
@@ -493,7 +689,7 @@ def api_ghana_music_info():
         })
     except Exception as e:
         app.logger.error("Ghana music info failed: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Could not load Ghana music info"}), 500
 
 
 @app.route("/api/ghana-music/search", methods=["POST"])
@@ -515,7 +711,7 @@ def api_ghana_music_search():
         })
     except Exception as e:
         app.logger.error("Ghana music search failed: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Search failed"}), 500
 
 
 @app.route("/api/ghana-music/search-next", methods=["POST"])
@@ -582,7 +778,7 @@ def api_ghana_music_detail():
         return jsonify(detail)
     except Exception as e:
         app.logger.error("Ghana music detail scrape failed: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Could not load song details"}), 500
 
 
 @app.route("/api/ghana-music/download", methods=["POST"])
@@ -624,7 +820,7 @@ def api_ghana_music_download():
         return jsonify({"error": "Failed to queue download"}), 500
     except Exception as e:
         app.logger.error("Ghana music direct download failed: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Failed to queue download"}), 500
 
 def _is_ghana_url(value, mp3=False, archive=False):
     """Only accept links to the source archive, not arbitrary server URLs."""
@@ -662,7 +858,7 @@ def api_ghana_music_youtube_download():
         results = engine.search_youtube(query, max_results=6)
     except Exception as e:
         app.logger.error("YouTube fallback search failed: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "YouTube search failed"}), 500
 
     if not results:
         return jsonify({"error": f"Could not find '{query}' on YouTube"}), 404
@@ -680,12 +876,29 @@ def api_ghana_music_youtube_download():
     })
 
 
+def _history_public(entry: dict) -> dict:
+    """History entry without server paths, with availability + type hints."""
+    out = {k: v for k, v in entry.items() if k != "filepath"}
+    fp = entry.get("filepath")
+    out["has_file"] = bool(fp and os.path.isfile(fp))
+    out["dl_type"] = entry.get("dl_type") or (
+        "video" if str(entry.get("quality", "")) in ("1080p", "720p", "480p", "best") else "audio")
+    out["source"] = entry.get("source") or (
+        "halmblog" if ("halmblog.com" in str(entry.get("url", "")) or
+                       "web.archive.org" in str(entry.get("url", ""))) else "youtube")
+    return out
+
+
 @app.route("/api/history")
 def api_history():
-    """Get download history."""
-    history = [{k: v for k, v in h.items() if k != "filepath"}
-               for h in engine.get_history(g.client_id)]
-    return jsonify({"history": history})
+    """Get this visitor's download history (optionally filtered by ?q=)."""
+    q = (request.args.get("q") or "").lower().strip()
+    history = engine.get_history(g.client_id)
+    if q:
+        history = [h for h in history
+                   if q in (h.get("title") or "").lower() or q in (h.get("artist") or "").lower()]
+    items = [_history_public(h) for h in history]
+    return jsonify({"history": items, "total": len(items)})
 
 
 @app.route("/api/history-ids")
@@ -711,13 +924,35 @@ def api_clear_history():
     return jsonify({"success": True})
 
 
-@app.route("/api/settings")
+@app.route("/api/history/delete", methods=["POST"])
+def api_delete_history():
+    """Delete a single history entry."""
+    data = request.get_json(silent=True) or {}
+    entry_id = _clean_text(data.get("id", ""), 64)
+    if not entry_id:
+        return jsonify({"error": "Missing id"}), 400
+    if engine.delete_history_entry(entry_id, g.client_id):
+        return jsonify({"success": True})
+    return jsonify({"error": "Entry not found"}), 404
+
+
+@app.route("/api/settings", methods=["GET", "PATCH"])
 def api_settings():
-    """Return current settings/defaults."""
+    """Return current settings/defaults (GET) or update runtime default quality (PATCH)."""
+    if request.method == "PATCH":
+        data = request.get_json(silent=True) or {}
+        q = str(data.get("default_quality", ""))
+        if q in config.QUALITY_OPTIONS:
+            config.DEFAULT_QUALITY = q
+        else:
+            return jsonify({"error": "Invalid default_quality"}), 400
     return jsonify({
         "default_quality": config.DEFAULT_QUALITY,
         "download_dir": config.DEFAULT_DOWNLOAD_DIR,
         "quality_options": list(config.QUALITY_OPTIONS.keys()),
+        "max_concurrent": config.MAX_CONCURRENT_DOWNLOADS,
+        "max_queue": config.MAX_QUEUE_SIZE,
+        "version": config.VERSION,
     })
 
 
@@ -733,6 +968,65 @@ def _safe_disposition(filename: str) -> str:
     ascii_name = re.sub(r'[\\/"]', "_", ascii_name)
     encoded = _url_quote(filename, safe="")
     return f'filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
+
+
+def _range_stream(path):
+    """Return (start, end, size) parsed from a Range header, or None if invalid."""
+    rng = request.headers.get("Range")
+    size = os.path.getsize(path)
+    if not rng or not rng.startswith("bytes="):
+        return 0, size - 1, size
+    spec = rng[len("bytes="):].split(",")[0].strip()
+    m = re.match(r"^(\d*)-(\d*)$", spec)
+    if not m:
+        return 0, size - 1, size
+    start_s, end_s = m.groups()
+    if start_s == "" and end_s == "":
+        return 0, size - 1, size
+    if start_s == "":
+        start = max(0, size - int(end_s))
+        end = size - 1
+    else:
+        start = int(start_s)
+        end = int(end_s) if end_s else size - 1
+    if start >= size or end < start:
+        return None
+    return start, min(end, size - 1), size
+
+
+def _file_generator(path, start, end, chunk_size=65536):
+    remaining = end - start + 1
+    with open(path, "rb") as f:
+        f.seek(start)
+        while remaining > 0:
+            data = f.read(min(chunk_size, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            yield data
+
+
+def _serve_range(path, download_name, disposition="inline"):
+    """Serve a file with HTTP Range support (audio preview or attachment)."""
+    parsed = _range_stream(path)
+    if parsed is None:
+        return jsonify({"error": "Requested range not satisfiable"}), 416
+    start, end, size = parsed
+    mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    headers = {
+        "Content-Type": mime_type,
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(end - start + 1),
+        "Content-Disposition": (
+            f"attachment; {_safe_disposition(download_name)}" if disposition == "attachment"
+            else f"inline; filename*=UTF-8''{_url_quote(download_name or 'audio', safe='')}"
+        ),
+    }
+    status = 200
+    if request.headers.get("Range"):
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return Response(_file_generator(path, start, end), status=status, headers=headers)
 
 
 def stream_and_delete(file_path, original_tasks=None, task_ref=None):
@@ -811,7 +1105,7 @@ def api_download_file(task_id):
     if not task:
         # Check history if not in active tasks
         history = engine.get_history(g.client_id)
-        history_entry = next((item for item in history if item["id"] == task_id), None)
+        history_entry = next((item for item in history if item.get("id") == task_id), None)
         if history_entry and history_entry.get("filepath") and os.path.exists(history_entry["filepath"]):
             mime_type, _ = mimetypes.guess_type(history_entry["filepath"])
             return Response(stream_and_delete(history_entry["filepath"]), headers={
@@ -908,10 +1202,18 @@ def _generate_zip(tasks, base_filename):
 
     try:
         with zipfile.ZipFile(temp_zip_path, "w") as zf:
+            used_names = set()
             for task in tasks:
                 filepath = task_file_map.get(task.id)
                 if filepath and os.path.exists(filepath):
                     arcname = task.filename or os.path.basename(filepath)
+                    if arcname in used_names:
+                        stem, dot, ext = arcname.rpartition(".")
+                        n = 2
+                        while f"{stem} ({n}).{ext}" in used_names:
+                            n += 1
+                        arcname = f"{stem} ({n}).{ext}" if dot else f"{arcname} ({n})"
+                    used_names.add(arcname)
                     zf.write(filepath, arcname)
 
         return Response(
@@ -937,10 +1239,11 @@ if config.ENABLE_PROXY_FIX:
 if __name__ == "__main__":
     try:
         from waitress import serve
+        threads = int(os.environ.get("WAITRESS_THREADS", "8"))
         print(f"\n  [YT-MP3] Production WSGI server (Waitress) running at http://{config.HOST}:{config.PORT}")
         print("           (ProxyFix enabled for Cloudflare Zero Trust)\n")
-        serve(app, host=config.HOST, port=config.PORT)
+        serve(app, host=config.HOST, port=config.PORT, threads=threads)
     except ImportError:
         print(f"\n  [YT-MP3] Dev Downloader running at http://{config.HOST}:{config.PORT}\n")
-        app.run(host=config.HOST, port=config.PORT, debug=config.DEBUG)
+        app.run(host=config.HOST, port=config.PORT, debug=False)
 

@@ -4,13 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Download YouTube videos as high-quality MP3 files with batch support, playlist downloads, and metadata management.">
+    <meta name="theme-color" content="#0a0a0f">
     <title>YT Studio — Your media workspace</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+    <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
 </head>
 <body>
     <!-- Toast notification container -->
     <div class="toast-container" id="toast-container"></div>
+    <div id="modal-root"></div>
 
     <div class="app-wrapper">
         <!-- ═══ Header ═══ -->
@@ -85,8 +88,8 @@
                                 <label for="quality" id="quality-label">Audio Quality</label>
                                 <select id="quality" class="input-field">
                                     <option value="128">128 kbps — Compact</option>
-                                    <option value="192" selected>192 kbps — Balanced</option>
-                                    <option value="320">320 kbps — High Quality</option>
+                                    <option value="192" {% if default_quality == '192' %}selected{% endif %}>192 kbps — Balanced</option>
+                                    <option value="320" {% if default_quality != '192' and default_quality != '128' %}selected{% endif %}>320 kbps — High Quality</option>
                                 </select>
                             </div>
                         </div>
@@ -230,6 +233,14 @@
                 <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
                     <button class="btn btn-sm btn-secondary" onclick="toggleSelectAllGhana(true)">☑️ Select All</button>
                     <button class="btn btn-sm btn-secondary" onclick="toggleSelectAllGhana(false)">☐ Deselect All</button>
+                    <input type="text" class="input-field" id="ghana-live-filter" placeholder="Filter loaded songs..." autocomplete="off"
+                           style="width:170px; padding:0.4rem 0.7rem; font-size:0.82rem;">
+                    <select id="ghana-sort" class="input-field" title="Sort songs" aria-label="Sort songs"
+                            style="padding:0.35rem 0.5rem; font-size:0.82rem; width:auto;">
+                        <option value="latest">Sort: Latest</option>
+                        <option value="title">Sort: Title A–Z</option>
+                        <option value="artist">Sort: Artist A–Z</option>
+                    </select>
                     <label style="display:flex; align-items:center; gap:0.4rem; margin-left:auto; font-size:0.82rem; color:var(--text-secondary);">
                         Show per page
                         <select id="ghana-page-size" class="input-field" style="padding:0.35rem 0.5rem; font-size:0.82rem; width:auto;"
@@ -267,10 +278,14 @@
         <section class="tab-panel" id="panel-history" role="tabpanel">
             <div class="card">
                 <div class="history-header">
-                    <h2 class="card-title" style="margin-bottom:0"><span class="icon">📋</span> Download History</h2>
+                    <h2 class="card-title" style="margin-bottom:0"><span class="icon">📋</span> Download History <span id="history-count" class="muted-text"></span></h2>
                     <div class="history-actions">
-                        <button class="btn btn-sm btn-secondary" onclick="clearHistory()">🗑️ Clear All</button>
+                        <button class="btn btn-sm btn-secondary" id="history-clear-btn" type="button">🗑️ Clear All</button>
                     </div>
+                </div>
+                <div style="margin-bottom:1rem;">
+                    <input type="text" class="input-field" id="history-search"
+                           placeholder="Search history by title or artist..." autocomplete="off">
                 </div>
                 <div id="history-list">
                     <div style="text-align:center; padding:2rem; color:var(--text-muted)">
@@ -282,6 +297,7 @@
 
     </div>
 
+    <audio id="preview-audio" preload="none"></audio>
     <script src="/static/js/app.js?v={{ asset_version }}"></script>
 </body>
 </html>

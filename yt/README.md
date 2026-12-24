@@ -186,6 +186,11 @@ Or skip nginx entirely and use a **Cloudflare Tunnel** pointing to `http://127.0
 | `MAX_CONCURRENT` | `3` | Max simultaneous downloads |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 | `PROXY_FIX` | *(empty)* | Set to `1` when running behind Nginx/Cloudflare |
+| `MAX_QUEUE_SIZE` | `60` | Global cap on queued/active downloads (HTTP 429 when full) |
+| `HALMBLOG_ENV_FILE` | `data/halmblog_session.env` | Session env for the reverse-engineered Halmblog client (`HALMBLOG_USER_AGENT`, optional `cf_clearance` cookies) |
+| `GHANA_SEARCH_WORKERS` | `16` | Parallel listing workers for archive super-search |
+| `DISABLE_BACKGROUND_JOBS` | *(empty)* | Set to `1` to skip cache warm-up / background crawlers (tests, CLI) |
+| `WAITRESS_THREADS` | `8` | Worker threads for the built-in Waitress server |
 
 ---
 
@@ -199,6 +204,26 @@ No setup needed — it's fully automatic:
 4. **Search and MP3 links** — search uses the cached archive for fast results. A background filler rotates through song pages to attach direct `.mp3` URLs over time. For songs without a link, **Find MP3** checks the source page; it reports when no direct file is available rather than silently falling back to YouTube.
 
 > 🛡️ The scraper is hardened for Halmblog.com's bot protection (browser-like headers, no `Accept-Encoding: br`, automatic retry fallback) — scraping works from cloud/VPS IPs just like it does locally.
+>
+> 🔌 **Reverse-engineered API client (`halmblog_client/`)**: the primary path uses the requests client generated with `reverse-api-engineer` from a real Halmblog browsing session. It parses the current `a.hlh-story` listing cards and the JSON-LD `MusicRecording` blocks on song pages (exact `datePublished`, `post_id`, category, MP3 URL), with per-thread connection pooling, retry/backoff and Cloudflare clearance renewal. If the client is blocked or the site changes, `halmblog.py` automatically falls back to the resilient HTML/reader-proxy/Wayback path described above — so both parsing and fetching have two independent layers.
+>
+> | Endpoint | Purpose |
+> |---|---|
+> | `GET /category/listen/ghana-music/` and `/page/{n}/` | Paginated listing (`a.hlh-story` cards; news promos filtered out) |
+> | `GET /listen/{slug}/` | Song page: JSON-LD `MusicRecording` + direct `.mp3` anchor |
+> | `GET /wp-content/uploads/YYYY/MM/{file}.mp3` | Direct MP3 stream (`audio/mpeg`, supports `Range`/`HEAD`) |
+> | `POST /wp-admin/admin-ajax.php` | Play counter (`action=hllc_play`, `id=<post_id>`) |
+>
+> Auth is a Cloudflare `cf_clearance` cookie + matching User-Agent (no API key). Session values live in `data/halmblog_session.env` (see `.env.example`); `halmblog_client/reauth.py` renews clearance automatically via httpcloak → Playwright CDP → headless Chromium when available.
+
+### Quality-of-life & public-server features
+
+- **Queue**: bounded global worker pool (`MAX_CONCURRENT`), retry button for failed items, inline audio preview (`/api/stream/<id>` with HTTP Range), pause/resume for queued/downloading/converting tasks, per-visitor queues, ZIP dedupe, partial-file cleanup.
+- **History**: per-visitor, searchable (`?q=`), single-entry delete (`/api/history/delete`), correct re-download routing (Halmblog direct MP3 vs YouTube), thumbnails, type/quality labels. Files are never exposed by path.
+- **Security**: SSRF guards on URL fields (Halmblog-only for Ghana endpoints, private-IP block for YouTube URLs), Halmblog session env, output dir locked to `DOWNLOAD_DIR`, JSON error handlers, security headers, gzip, optional `SITE_PASSWORD` + `SITE_OPEN_PATHS`.
+- **Ghana Music UI**: live client-side filter with match highlighting, sort (latest/title/artist), audio preview button, remembered tab/page state (`#hash` routing), 30s auto-refresh, deep-cache progress, page-size selector.
+- **PWA**: `manifest.webmanifest`, `icon.svg`, service worker (`/sw.js`) caching the app shell (API/downloads always go to the network).
+- **Ops**: `/api/health` (version, uptime, queue, cache songs, disk free), `PATCH /api/settings` (runtime default quality), tests in `tests/` (`python -m unittest discover -s tests -v`).
 
 ---
 
@@ -296,8 +321,11 @@ yt/
 ├── app.py               # Flask routes & API
 ├── config.py            # Settings (env vars)
 ├── engine.py            # Download engine (yt-dlp)
-├── halmblog.py          # Ghana Music scraper + cache
+├── halmblog.py          # Ghana Music data layer + resilient fallbacks
+├── halmblog_client/     # Reverse-engineered Halmblog API client (requests)
+├── cache_db.py          # Neon Postgres / SQLite cache + per-visitor history
 ├── requirements.txt     # Python deps
+├── tests/               # unittest smoke tests (parsers, API, engine helpers)
 ├── Dockerfile           # Production image (ffmpeg included)
 ├── docker-compose.yml   # Production compose
 ├── scripts/install.sh   # One-command VPS installer

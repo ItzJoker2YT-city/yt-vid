@@ -27,6 +27,8 @@ DOWNLOADS_PER_HOUR = int(os.environ.get("DOWNLOADS_PER_HOUR", "30"))    # per vi
 SEARCHES_PER_10_MIN = int(os.environ.get("SEARCHES_PER_10_MIN", "40"))  # per visitor
 # Optional: set SITE_PASSWORD to require a password (any username) for the site.
 SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
+# Extra endpoints that stay reachable without the site password.
+SITE_OPEN_PATHS = ("/api/settings", "/api/health", "/static/", "/manifest.webmanifest", "/sw.js")
 
 # ─── Database file for download history ──────────────────────────────────────
 HISTORY_DB = os.path.join(BASE_DIR, "data", "history.json")  # legacy / local fallback only
@@ -89,7 +91,19 @@ YTDLP_JS_RUNTIME = os.environ.get("YTDLP_JS_RUNTIME", "/opt/deno/bin/deno")
 YTDLP_PROXY = os.environ.get("YTDLP_PROXY", "")
 
 # ─── Maximum concurrent downloads ────────────────────────────────────────────
-MAX_CONCURRENT_DOWNLOADS = int(os.environ.get("MAX_CONCURRENT", "3"))
+MAX_CONCURRENT_DOWNLOADS = max(1, int(os.environ.get("MAX_CONCURRENT", "3")))
+MAX_QUEUE_SIZE = max(1, int(os.environ.get("MAX_QUEUE_SIZE", "60")))
+MAX_TASKS_PER_REQUEST = 50
+
+# ─── Halmblog reverse-engineered client (reverse-api-engineer) ───────────────
+# Session env with HALMBLOG_USER_AGENT + optional Cloudflare clearance cookies.
+HALMBLOG_ENV_FILE = os.environ.get(
+    "HALMBLOG_ENV_FILE", os.path.join(BASE_DIR, "data", "halmblog_session.env")
+)
+
+# ─── App metadata / secrets ──────────────────────────────────────────────────
+VERSION = "2.1.0"
+DISABLE_BACKGROUND_JOBS = os.environ.get("DISABLE_BACKGROUND_JOBS", "").lower() in ("true", "1", "yes")
 
 # ─── Logging configuration ───────────────────────────────────────────────────
 LOG_FILE = os.path.join(BASE_DIR, "data", "app.log")

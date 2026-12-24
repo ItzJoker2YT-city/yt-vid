@@ -7,15 +7,20 @@ New songs are detected by scraping page 1 periodically.
 """
 import os
 import re
+import sys
 import json
 import time
+import shutil
 import logging
 import threading
+import unicodedata
+from collections import OrderedDict
 from datetime import datetime
 from bs4 import BeautifulSoup
 
 import config
 import cache_db
+from halmblog_client import HalmblogClient
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +33,68 @@ _CACHE_LOCK = threading.Lock()
 _CACHE_TTL_SECONDS = 1800          # how often we auto-refresh page 1
 _BACKGROUND_THREAD = None
 
-# Simple per-page memory cache (60s)
-_song_page_cache = {}
-_PAGE_CACHE_TTL = 60
+# Thread-local reverse-engineered client (reuses requests.Session/TLS per worker)
+_tls = threading.local()
+
+
+def _session_env_path() -> str:
+    """Writable path of the Halmblog session env (copies bundled copy if needed)."""
+    explicit = os.environ.get("HALMBLOG_ENV_FILE") or getattr(config, "HALMBLOG_ENV_FILE", "")
+    if not explicit:
+        explicit = os.path.join(os.path.dirname(config.LOG_FILE), "halmblog_session.env")
+    if not os.path.isfile(explicit):
+        meipass = getattr(sys, "_MEIPASS", None)
+        bundled = os.path.join(meipass, "data", "halmblog_session.env") if meipass else None
+        if bundled and os.path.isfile(bundled):
+            try:
+                os.makedirs(os.path.dirname(explicit), exist_ok=True)
+                shutil.copyfile(bundled, explicit)
+            except OSError:
+                return bundled
+    return explicit
+
+
+def _new_client() -> HalmblogClient:
+    """Per-thread reverse-engineered Halmblog client (listing + song pages)."""
+    env = _session_env_path()
+    client = getattr(_tls, "client", None)
+    if client is None or getattr(_tls, "env_path", None) != env:
+        client = HalmblogClient(env_path=env, timeout=PAGE_TIMEOUT)
+        _tls.client = client
+        _tls.env_path = env
+    return client
+
+
+class _TTLCache:
+    """Small thread-safe LRU cache with TTL (for song pages)."""
+
+    def __init__(self, ttl: float, maxsize: int = 500):
+        self.ttl = ttl
+        self.maxsize = maxsize
+        self._data = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        now = time.time()
+        with self._lock:
+            item = self._data.get(key)
+            if not item:
+                return None
+            if now - item["ts"] >= self.ttl:
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return item["data"]
+
+    def set(self, key, value):
+        with self._lock:
+            self._data[key] = {"data": value, "ts": time.time()}
+            self._data.move_to_end(key)
+            while len(self._data) > self.maxsize:
+                self._data.popitem(last=False)
+
+
+_song_page_cache = _TTLCache(60, maxsize=500)
 
 # Consecutive song-page fetch failures — detects a WAF/IP block so the
 # background MP3 filler can back off instead of hammering a blocked endpoint.
@@ -354,33 +418,101 @@ def get_cached_songs() -> list:
     return _load_cache().get("songs", [])
 
 
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+
+
 def search_cached_songs(query: str) -> list:
-    q = query.lower().strip()
+    """Ranked search over the cached songs (accent/case folded)."""
+    q = _fold(query).strip()
     if not q:
         return get_cached_songs()
-    out = []
-    for s in get_cached_songs():
-        if q in (s.get("artist") or "").lower() or q in (s.get("title") or "").lower():
-            out.append(s)
-    return out
+    tokens = [t for t in re.split(r"\s+", q) if t]
+    ranked = []
+    for idx, s in enumerate(get_cached_songs()):
+        artist = _fold(s.get("artist") or "")
+        title = _fold(s.get("title") or "")
+        hay = f"{artist} {title}"
+        score = 0
+        if artist == q:
+            score = 5
+        elif artist.startswith(q):
+            score = 4
+        elif q in artist:
+            score = 3
+        elif title.startswith(q):
+            score = 2
+        elif q in title:
+            score = 2
+        elif tokens and all(t in hay for t in tokens):
+            score = 1
+        if score:
+            ranked.append((-score, idx, s))
+    ranked.sort(key=lambda x: (x[0], x[1]))
+    return [s for _, _, s in ranked]
 
 
 # ─── Scrape Listing Page ─────────────────────────────────────────────────────
-def scrape_listing(page: int = 1) -> list:
-    """
-    Scrape the Ghana Music category listing page.
-    Returns: [{title, artist, page_url, date, page_slug, thumbnail}].
-    """
-    url = CATEGORY_URL if page == 1 else f"{CATEGORY_URL}page/{page}/"
-    try:
-        # Page 1 is the live feed — ask for a fresh capture when stale. Deep
-        # pages (page > 1) only use existing Wayback snapshots; no SPN, so the
-        # deep crawl doesn't exhaust archive.org's rate limit.
-        html = _fetch_html(url, prefer_fresh=(page == 1), allow_spn=(page == 1))
-    except Exception:
-        return []
+def _clean_published_text(raw: str) -> str:
+    """Strip leading symbols like '⏱' from '⏱ 3 hours ago'."""
+    if not raw:
+        return ""
+    return re.sub(r"^[^0-9A-Za-z]+", "", raw).strip()
 
-    soup = BeautifulSoup(html, "html.parser")
+
+def _to_cache_item(song) -> dict:
+    """Normalize a halmblog_client Song into the cache/list shape used by the UI."""
+    link = _normalize_href(song.page_url or "")
+    return {
+        "title": song.title or "",
+        "artist": song.artist or "",
+        "page_url": link,
+        "thumbnail": _normalize_href(song.thumbnail or ""),
+        "date": _clean_published_text(song.published_text or ""),
+        "page_slug": link.rstrip("/").split("/")[-1] if link else "",
+    }
+
+
+def _scrape_theme_cards(soup) -> list:
+    """Parse the current Halmblog theme (a.hlh-story cards)."""
+    results = []
+    for card in soup.select("a.hlh-story[href]"):
+        title_tag = card.select_one(".hlh-t")
+        if not title_tag:
+            continue
+        category = card.select_one(".hlh-cat")
+        category_name = category.get_text(" ", strip=True) if category else ""
+        if "news" in category_name.lower():
+            continue
+        link = _normalize_href(card.get("href", "").strip())
+        if not link:
+            continue
+        if not link.startswith("http"):
+            link = BASE_URL + link
+        date_tag = card.select_one(".hlh-foot small") or card.find("time")
+        date_str = date_tag.get_text(" ", strip=True) if date_tag else ""
+        img = card.find("img")
+        thumb = ""
+        if img:
+            thumb = _normalize_href(
+                img.get("data-lazy-src") or img.get("data-src") or img.get("src", "")
+            )
+            if thumb.startswith("data:"):
+                thumb = ""
+        artist, title = _split_artist_title(title_tag.get_text(" ", strip=True))
+        results.append({
+            "title": title or title_tag.get_text(" ", strip=True),
+            "artist": artist,
+            "page_url": link,
+            "thumbnail": thumb,
+            "date": _clean_published_text(date_str),
+            "page_slug": link.rstrip("/").split("/")[-1] if link else "",
+        })
+    return results
+
+
+def _scrape_legacy_articles(soup) -> list:
+    """Parse the legacy article-based listing markup."""
     results = []
     for art in soup.find_all("article"):
         h2 = art.find("h2")
@@ -394,21 +526,51 @@ def scrape_listing(page: int = 1) -> list:
         link = _normalize_href(a["href"])
         if link and not link.startswith("http"):
             link = BASE_URL + link
-
         date_tag = art.find(class_="date") or art.find("time")
         date_str = date_tag.get_text(strip=True) if date_tag else ""
-
         img = art.find("img")
-        thumb = img.get("data-src") or img.get("data-lazy-src") or img.get("src", "") if img else ""
-
+        thumb = _normalize_href(
+            img.get("data-src") or img.get("data-lazy-src") or img.get("src", "")
+        ) if img else ""
         results.append({
             "title": title or raw_t,
             "artist": artist,
             "page_url": link,
             "thumbnail": thumb,
-            "date": date_str,
+            "date": _clean_published_text(date_str),
             "page_slug": link.rstrip("/").split("/")[-1] if link else "",
         })
+    return results
+
+
+def scrape_listing(page: int = 1) -> list:
+    """Scrape the Ghana Music category listing page.
+
+    Primary path: the reverse-engineered `halmblog_client` (parses the current
+    a.hlh-story card theme). Fallback path: direct fetch with retries, reader
+    proxies and Wayback Machine, parsed with BeautifulSoup / markdown parsers.
+    Returns: [{title, artist, page_url, date, page_slug, thumbnail}].
+    """
+    # 1) reverse-engineered API client
+    try:
+        songs = _new_client().get_listing_page(page)
+        if songs:
+            _set_via_wayback(False)
+            items = [_to_cache_item(s) for s in songs]
+            logger.info("Halmblog listing page %d -> %d songs (client)", page, len(items))
+            return items
+    except Exception as e:
+        logger.debug("Halmblog client listing page %d failed: %s", page, e)
+
+    # 2) resilient fallback: direct fetch -> reader proxy -> Wayback
+    url = CATEGORY_URL if page == 1 else f"{CATEGORY_URL}page/{page}/"
+    try:
+        html = _fetch_html(url, prefer_fresh=(page == 1), allow_spn=(page == 1))
+    except Exception:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    results = _scrape_theme_cards(soup) or _scrape_legacy_articles(soup)
 
     # Reader proxies (r.jina.ai) return the page as markdown, not HTML — no
     # <article>/<h2> tags. Fall back to parsing its [title](url) song links.
@@ -473,25 +635,57 @@ def _markdown_thumbnail(html: str) -> str:
     return _normalize_href(m.group(1)) if m else ""
 
 
+def _client_song(page_url: str) -> dict:
+    """Resolve a song page through the reverse-engineered client (JSON-LD)."""
+    song = _new_client().get_song(page_url)
+    thumb = _normalize_href(song.thumbnail or "")
+    return {
+        "title": song.title or "",
+        "artist": song.artist or "",
+        "mp3_url": song.mp3_url,
+        "mp3_url_fallback": None,
+        "thumbnail": thumb,
+        "page_url": page_url,
+        "publish_date": song.publish_date,
+        "category": song.category,
+        "post_id": song.post_id,
+    }
+
+
 def scrape_song_page(page_url: str) -> dict:
     """Scrape a halmblog song page for direct MP3 URL + metadata.
 
     Returns mp3_url (normalised to the real www.halmblog.com URL) and
     mp3_url_fallback — when the page was fetched via a Wayback snapshot, the
     raw web.archive.org serving URL of the MP3, so downloads can retry
-    through archive.org when halmblog's WAF blocks our IP."""
-    cache_key = page_url
-    now = time.time()
-    cached = _song_page_cache.get(cache_key)
-    if cached and (now - cached["ts"]) < _PAGE_CACHE_TTL:
-        return cached["data"]
+    through archive.org when halmblog's WAF blocks our IP.
 
+    Primary path: reverse-engineered `halmblog_client` (JSON-LD MusicRecording).
+    Fallback path: HTML fetch (retries/reader proxy/Wayback) + BeautifulSoup.
+    """
+    cache_key = page_url
+    cached = _song_page_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    # 1) reverse-engineered API client
+    try:
+        song = _client_song(page_url)
+        if song.get("mp3_url") or song.get("title"):
+            _set_via_wayback(False)
+            _song_page_cache.set(cache_key, song)
+            return song
+    except Exception as e:
+        logger.debug("Halmblog client song page failed for %s: %s", page_url, e)
+
+    # 2) resilient fallback (direct fetch -> reader proxy -> Wayback)
     try:
         html = _fetch_html(page_url)
         soup = BeautifulSoup(html, "html.parser")
     except Exception as e:
         logger.warning("Failed to fetch song page %s: %s", page_url, e)
-        return {"title": "", "artist": "", "mp3_url": None, "mp3_url_fallback": None, "thumbnail": "", "page_url": page_url, "fetch_error": str(e)}
+        return {"title": "", "artist": "", "mp3_url": None, "mp3_url_fallback": None,
+                "thumbnail": "", "page_url": page_url, "fetch_error": "fetch failed"}
 
     h1 = soup.find("h1")
     raw_t = h1.get_text(strip=True) if h1 else ""
@@ -503,10 +697,6 @@ def scrape_song_page(page_url: str) -> dict:
         raw_t = _markdown_title(html)
         artist, title = _split_artist_title(raw_t)
 
-    # Gather every candidate MP3 href: <audio> src, anchors containing ".mp3"
-    # (halmblog puts the real file in a plain <a href="...mp3"> in the post
-    # body — no audio tag, no download-button class), then a regex over the
-    # raw HTML as a final net (also catches links in markdown output).
     mp3_url = None
     mp3_url_fallback = None
     candidates = []
@@ -529,12 +719,9 @@ def scrape_song_page(page_url: str) -> dict:
             continue
         mp3_url = normalized
         if normalized != raw:
-            # Raw href is a Wayback serving URL (web.archive.org/web/<ts>im_/...)
-            # — keep it as a download fallback.
             mp3_url_fallback = raw
         break
 
-    # thumbnail
     thumb = ""
     entry = soup.find("article") or soup.find("div", class_="entry-content") or soup
     img = entry.find("img")
@@ -551,7 +738,7 @@ def scrape_song_page(page_url: str) -> dict:
         "thumbnail": thumb,
         "page_url": page_url,
     }
-    _song_page_cache[cache_key] = {"data": result, "ts": now}
+    _song_page_cache.set(cache_key, result)
     return result
 
 
@@ -794,8 +981,8 @@ def advanced_search(query: str, max_pages: int = 20) -> list:
     return results
 
 
-# ─── Super Search (80-worker army with supervisor) ────────────────────────────
-_MAX_SUPER_WORKERS = 80
+# ─── Super Search (parallel scan with supervisor) ─────────────────────────────
+_MAX_SUPER_WORKERS = max(1, int(os.environ.get("GHANA_SEARCH_WORKERS", "16")))
 _MAX_SUPER_PAGES   = 500
 _SUPER_MIN_RESULTS = 20
 _SUPER_MAX_TIME    = 15.0   # seconds — if we don't have results by now, return what we have
@@ -812,9 +999,10 @@ def super_search(query: str,
       • Supervisor stops all workers once enough results found or time runs out
       • Fast: can scan 80 pages in ~2 seconds (network-bound)
     """
-    q = query.lower().strip()
+    q = _fold(query).strip()
     if not q:
         return get_cached_songs()
+    tokens = [t for t in re.split(r"\s+", q) if t]
 
     # 1. Cache first — instant
     cache_results = search_cached_songs(query)
@@ -850,14 +1038,13 @@ def super_search(query: str,
             if not listings:
                 continue   # empty page — keep going (site may have gaps)
 
-            # Find matches
+            # Find matches (accent/case folded, token-aware)
             page_matches = []
             for item in listings:
-                artist_l = (item.get("artist") or "").lower()
-                title_l  = (item.get("title")  or "").lower()
-                if q in artist_l or q in title_l:
-                    if item["page_url"] not in found_urls:
-                        page_matches.append(item)
+                hay = _fold(f"{item.get('artist', '')} {item.get('title', '')}")
+                if (q in hay or (tokens and all(t in hay for t in tokens))) \
+                        and item["page_url"] not in found_urls:
+                    page_matches.append(item)
 
             if page_matches:
                 with results_lock:

@@ -25,3 +25,8 @@ data/history.json
 *.jpg
 *.jpeg
 *.png
+
+# Session env (Halmblog cookies / user-agent)
+data/halmblog_session.env
+data/ghana_music.db*
+

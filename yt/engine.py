@@ -10,6 +10,7 @@ import shutil
 import logging
 import threading
 import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import requests as _requests
@@ -129,6 +130,15 @@ def _next_proxy():
 active_downloads = {}
 download_lock = threading.Lock()
 
+# Bounded worker pool — honours MAX_CONCURRENT_DOWNLOADS globally
+_executor = ThreadPoolExecutor(
+    max_workers=config.MAX_CONCURRENT_DOWNLOADS,
+    thread_name_prefix="dl",
+)
+_ACTIVE_STATUSES = ("queued", "downloading", "converting", "paused")
+_BAD_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_TRIM_RE = re.compile(r"^(?:\d{1,2}:)?\d{1,2}:\d{2}$")
+
 # ─── Search cache ─────────────────────────────────────────────────────────────
 # Simple in-memory cache: { query_key -> {"results": [...], "ts": timestamp} }
 _search_cache = {}
@@ -157,6 +167,8 @@ class DownloadTask:
         self.trim_start = trim_start
         self.trim_end = trim_end
         self.dl_type = dl_type
+        self.artist = ""
+        self.source = "youtube"    # youtube | halmblog (direct mp3)
 
         # Playlist grouping metadata
         self.playlist_id = playlist_id          # shared ID for all tracks in a playlist
@@ -183,6 +195,8 @@ class DownloadTask:
         self._cancel_event = threading.Event()
         self._pause_event = threading.Event()
         self._pause_event.set()  # Not paused by default
+        self._started = False
+        self._last_filename = ""
 
     def to_dict(self):
         """Serialize task state for the frontend."""
@@ -194,6 +208,7 @@ class DownloadTask:
             "speed": self.speed,
             "eta": self.eta,
             "title": self.title,
+            "artist": getattr(self, "artist", ""),
             "thumbnail": self.thumbnail,
             "duration": self.duration,
             "filesize": self.filesize,
@@ -202,6 +217,7 @@ class DownloadTask:
             "error_message": self.error_message,
             "quality": self.quality,
             "dl_type": self.dl_type,
+            "source": getattr(self, "source", "youtube"),
             "created_at": self.created_at,
             "completed_at": self.completed_at,
             # Playlist fields
@@ -212,6 +228,68 @@ class DownloadTask:
         }
 
 
+# ─── Validation / filename / metadata helpers ────────────────────────────────
+def validate_trim(value):
+    """Return a validated trim string (mm:ss / hh:mm:ss) or None."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    return s if _TRIM_RE.match(s) else None
+
+
+def _safe_filename(name, max_len=120):
+    n = _BAD_FILENAME_CHARS.sub("", name or "")
+    n = re.sub(r"\s+", " ", n).strip().rstrip(".")
+    if len(n) > max_len:
+        n = n[:max_len].rstrip()
+    return n or "audio"
+
+
+def _set_meta_from_info(task, info):
+    """Populate task title/thumbnail/duration from a yt-dlp info dict."""
+    if not isinstance(info, dict):
+        return
+    if info.get("title"):
+        task.title = info["title"]
+    if not task.thumbnail:
+        thumb = info.get("thumbnail")
+        if not thumb:
+            thumbs = info.get("thumbnails") or []
+            if thumbs and isinstance(thumbs[-1], dict):
+                thumb = thumbs[-1].get("url")
+        if thumb:
+            task.thumbnail = thumb
+    secs = info.get("duration")
+    if secs and not task.duration:
+        try:
+            mins, s = divmod(int(secs), 60)
+            task.duration = f"{mins}:{s:02d}"
+        except (TypeError, ValueError):
+            pass
+
+
+def _cleanup_files(base_path):
+    """Remove a media file and its yt-dlp/ffmpeg leftovers."""
+    if not base_path:
+        return
+    stem = base_path
+    for ext in (".mp3", ".mp4", ".m4a", ".webm", ".mkv", ".ogg", ".opus", ".wav",
+                ".webp", ".jpg", ".jpeg", ".png"):
+        if stem.lower().endswith(ext):
+            stem = stem[: -len(ext)]
+            break
+    for suffix in ("", ".part", ".ytdl", ".mp3", ".mp4", ".m4a", ".webm", ".mkv",
+                   ".webp", ".jpg", ".jpeg", ".png", ".temp"):
+        try:
+            p = stem + suffix
+            if os.path.isfile(p):
+                os.remove(p)
+        except OSError:
+            pass
+
+
 def _progress_hook(task):
     """Returns a yt-dlp progress hook bound to a specific DownloadTask."""
 
@@ -219,8 +297,15 @@ def _progress_hook(task):
         if task._cancel_event.is_set():
             raise Exception("Download cancelled by user")
 
-        # Block while paused
+        if d.get("filename"):
+            task._last_filename = d["filename"]
+        if d.get("info_dict"):
+            _set_meta_from_info(task, d.get("info_dict"))
+
+        # Block while paused (metadata above is still captured)
         task._pause_event.wait()
+        if task._cancel_event.is_set():
+            raise Exception("Download cancelled by user")
 
         if d["status"] == "downloading":
             task.status = "downloading"
@@ -240,13 +325,23 @@ def _progress_hook(task):
     return hook
 
 
+def _postprocessor_hook(task):
+    """Keep the UI in 'converting' while ffmpeg runs."""
+    def hook(d):
+        name = d.get("postprocessor", "")
+        if "ExtractAudio" in name or "VideoConvertor" in name:
+            if d.get("status") in ("started", "finished"):
+                task.status = "converting"
+    return hook
+
+
 def _build_ytdlp_opts(task):
     """Build yt-dlp options dict for a given download task."""
     os.makedirs(task.output_dir, exist_ok=True)
 
     # Sanitise title for safe filenames; playlist tracks go into a subfolder
     if task.playlist_title:
-        safe_pl = "".join(c for c in task.playlist_title if c not in r'\/:*?"<>|').strip()
+        safe_pl = _safe_filename(task.playlist_title, max_len=80)
         out_dir = os.path.join(task.output_dir, safe_pl)
     else:
         out_dir = task.output_dir
@@ -258,6 +353,7 @@ def _build_ytdlp_opts(task):
         **config.YTDLP_BASE_OPTS,
         "outtmpl": outtmpl,
         "progress_hooks": [_progress_hook(task)],
+        "postprocessor_hooks": [_postprocessor_hook(task)],
         "writethumbnail": True,
         "postprocessor_args": [],
         "noplaylist": True,   # single-video opts never pull a playlist
@@ -319,22 +415,20 @@ def _embed_metadata(filepath, info):
         tags.add(TPE1(encoding=3, text=info.get("uploader", "Unknown Artist")))
         tags.add(TALB(encoding=3, text=info.get("album", "YouTube Download")))
 
-        # Embed thumbnail if available
-        thumb_path = filepath.rsplit(".", 1)[0] + ".webp"
-        if not os.path.exists(thumb_path):
-            thumb_path = filepath.rsplit(".", 1)[0] + ".jpg"
-        if not os.path.exists(thumb_path):
-            thumb_path = filepath.rsplit(".", 1)[0] + ".png"
-
-        if os.path.exists(thumb_path):
-            with open(thumb_path, "rb") as img:
-                mime = "image/jpeg" if thumb_path.endswith(".jpg") else "image/png"
-                tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=img.read()))
-            # Clean up thumbnail file
-            try:
-                os.remove(thumb_path)
-            except OSError:
-                pass
+        # Embed thumbnail if available (with correct mime type + size cap)
+        base = filepath.rsplit(".", 1)[0]
+        for ext, mime_type in ((".webp", "image/webp"), (".jpg", "image/jpeg"),
+                               (".jpeg", "image/jpeg"), (".png", "image/png")):
+            thumb_path = base + ext
+            if os.path.exists(thumb_path):
+                with open(thumb_path, "rb") as img:
+                    data = img.read(2 * 1024 * 1024)
+                tags.add(APIC(encoding=3, mime=mime_type, type=3, desc="Cover", data=data))
+                try:
+                    os.remove(thumb_path)
+                except OSError:
+                    pass
+                break
 
         audio.save()
         logger.info("Metadata embedded for: %s", filepath)
@@ -355,24 +449,28 @@ def _embed_mp3_metadata(filepath, title, artist, thumbnail="", album="Halmblog.c
         tags.add(TPE1(encoding=3, text=artist or "Unknown Artist"))
         tags.add(TALB(encoding=3, text=album))
 
-        # Download thumbnail if it's a URL
+        # Download thumbnail if it's a URL (size cap + content-type check)
         thumb_data = None
+        mime = "image/jpeg"
         if thumbnail and thumbnail.startswith("http"):
             try:
-                r = _requests.get(thumbnail, timeout=10)
-                r.raise_for_status()
-                thumb_data = r.content
-                mime = r.headers.get("Content-Type", "image/jpeg")
+                with _requests.get(thumbnail, timeout=10, stream=True) as r:
+                    r.raise_for_status()
+                    ctype = (r.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
+                    if ctype.startswith("image/"):
+                        data = r.raw.read(2 * 1024 * 1024, decode_content=True)
+                        if data:
+                            thumb_data, mime = data, ctype
             except Exception:
                 pass
         # Fallback to local file
         if thumb_data is None:
-            for ext in (".webp", ".jpg", ".png"):
+            for ext, ext_mime in ((".webp", "image/webp"), (".jpg", "image/jpeg"), (".png", "image/png")):
                 p = filepath.rsplit(".", 1)[0] + ext
                 if os.path.exists(p):
                     with open(p, "rb") as f:
-                        thumb_data = f.read()
-                    mime = "image/jpeg" if ext == ".jpg" else ("image/png" if ext == ".png" else "image/webp")
+                        thumb_data = f.read(2 * 1024 * 1024)
+                    mime = ext_mime
                     break
         if thumb_data:
             tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=thumb_data))
@@ -389,6 +487,18 @@ def _run_download(task):
     bot-flagged, unreachable, or otherwise errors. Falls back to the direct
     connection (the flagged server IP) only when no proxy is configured.
     """
+    if task._cancel_event.is_set():
+        task.status = "error"
+        task.error_message = "Cancelled by user"
+        return
+    task._pause_event.wait()   # paused while queued
+    if task._cancel_event.is_set():
+        task.status = "error"
+        task.error_message = "Cancelled by user"
+        return
+    task._started = True
+    task.status = "downloading"
+
     proxies = _proxy_rotation() or [None]
     for attempt, proxy in enumerate(proxies):
         try:
@@ -516,6 +626,10 @@ def _run_download_once(task, proxy=None):
     except Exception as e:
         task.status = "error"
         task.error_message = _friendly_error(e)
+        task.progress = 0
+        task.speed = ""
+        task.eta = ""
+        _cleanup_files(task._last_filename or expected_path if "expected_path" in locals() else task._last_filename)
         logger.error("Download failed for %s: %s", task.url, e)
 
 
@@ -578,10 +692,6 @@ def _run_playlist(url, output_dir, quality, parent_cancel, parent_pause, dl_type
                 # Pre-fill title from flat info so the UI shows something immediately
                 task.title = entry.get("title", f"Track {i}")
 
-                # Share the parent cancel/pause signals
-                task._cancel_event = parent_cancel
-                task._pause_event = parent_pause
-
                 with download_lock:
                     active_downloads[task.id] = task
 
@@ -591,18 +701,17 @@ def _run_playlist(url, output_dir, quality, parent_cancel, parent_pause, dl_type
         logger.error("Playlist probe failed for %s: %s", url, e)
         return tasks
 
-    # Run downloads sequentially (avoids hammering YouTube)
+    # Run downloads sequentially inside one worker slot (avoids hammering YouTube).
+    # Each track keeps its own pause/cancel events so pausing one song works.
     def _run_all():
         for task in tasks:
-            if parent_cancel.is_set():
+            if parent_cancel.is_set() or task._cancel_event.is_set():
                 task.status = "error"
-                task.error_message = "Cancelled"
+                task.error_message = "Cancelled by user"
                 continue
-            parent_pause.wait()  # respect global pause
             _run_download(task)
 
-    thread = threading.Thread(target=_run_all, daemon=True)
-    thread.start()
+    _executor.submit(_run_all)
     return tasks
 
 
@@ -618,6 +727,8 @@ def _save_history_entry(task, info, filepath):
         "quality": task.quality,
         "duration": task.duration,
         "thumbnail": info.get("thumbnail", ""),
+        "dl_type": task.dl_type,
+        "source": "youtube",
         "downloaded_at": datetime.now().isoformat(),
     }
 
@@ -705,8 +816,7 @@ def start_download(url, output_dir=None, quality=None, trim_start=None, trim_end
     with download_lock:
         active_downloads[task.id] = task
 
-    thread = threading.Thread(target=_run_download, args=(task,), daemon=True)
-    thread.start()
+    _executor.submit(_run_download, task)
 
     return [task]
 
@@ -734,6 +844,12 @@ def get_all_tasks(client_id=None):
                 if client_id is None or t.client_id == client_id]
 
 
+def queue_size():
+    """Number of queued/active tasks globally (used for the queue cap)."""
+    with download_lock:
+        return sum(1 for t in active_downloads.values() if t.status in _ACTIVE_STATUSES)
+
+
 def get_client_tasks(client_id):
     """Task objects owned by one visitor."""
     with download_lock:
@@ -741,9 +857,9 @@ def get_client_tasks(client_id):
 
 
 def pause_task(task_id):
-    """Pause a download."""
+    """Pause a queued/downloading/converting download."""
     task = active_downloads.get(task_id)
-    if task and task.status == "downloading":
+    if task and task.status in ("queued", "downloading", "converting"):
         task._pause_event.clear()
         task.status = "paused"
         return True
@@ -755,7 +871,7 @@ def resume_task(task_id):
     task = active_downloads.get(task_id)
     if task and task.status == "paused":
         task._pause_event.set()
-        task.status = "downloading"
+        task.status = "downloading" if task._started else "queued"
         return True
     return False
 
@@ -797,32 +913,63 @@ def remove_task(task_id):
     return False
 
 
+def retry_task(task_id):
+    """Re-queue a failed/finished task with its original parameters."""
+    task = active_downloads.get(task_id)
+    if not task:
+        return None
+    if getattr(task, "source", "youtube") == "halmblog":
+        return start_direct_download(
+            task.url, title=task.title, artist=getattr(task, "artist", ""),
+            thumbnail=task.thumbnail, output_dir=task.output_dir,
+            quality=task.quality, fallback_url=getattr(task, "fallback_url", "") or "",
+        )
+    return start_download(
+        task.url, output_dir=task.output_dir, quality=task.quality,
+        trim_start=task.trim_start, trim_end=task.trim_end, dl_type=task.dl_type,
+    )
+
+
+def shutdown():
+    """Stop worker threads cleanly (called from atexit)."""
+    try:
+        _executor.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+
+
 def _friendly_error(exc):
     """Map raw yt-dlp exceptions to user-friendly messages."""
     msg = str(exc).lower()
+    if "cancelled" in msg or "canceled" in msg:
+        return "Cancelled by user."
     if "sign in to confirm you're not a bot" in msg or "not a bot" in msg:
         return (
             "YouTube is blocking this server's IP as a bot. Downloads need a "
             "logged-in cookies file (see README: place cookies.txt in the project "
             "folder)."
         )
+    if "drm" in msg:
+        return "This video is DRM protected and cannot be downloaded."
+    if "members-only" in msg or "members only" in msg:
+        return "Members-only video — cannot download."
     if "video unavailable" in msg or "this video is not available" in msg:
         return "Video unavailable — it may be private or deleted."
     if "copyright" in msg:
         return "Download blocked due to a copyright claim."
-    if "age" in msg and "restrict" in msg:
+    if "age" in msg and ("restrict" in msg or "confirm" in msg):
         return "Age-restricted video — cannot download without login."
-    if "private" in msg:
+    if "private video" in msg or "is private" in msg:
         return "This video is private."
-    if "region" in msg or "geo" in msg:
+    if "region" in msg or "geo" in msg or "not available in your country" in msg:
         return "Video not available in your region."
-    if "cancelled" in msg or "canceled" in msg:
-        return "Cancelled by user."
     if "ffmpeg" in msg:
         return "FFmpeg error during conversion — is FFmpeg installed?"
     if "network" in msg or "timed out" in msg or "timeout" in msg:
         return "Network error — check your internet connection."
-    return str(exc)
+    if "not an mp3" in msg or "web page" in msg:
+        return "The source returned a web page instead of an MP3."
+    return "Download failed. Please try again."
 
 
 def search_youtube(query, max_results=10):
@@ -834,6 +981,10 @@ def search_youtube(query, max_results=10):
     - CDN thumbnail URL  -> built from video ID, no extra network hit.
     - In-memory cache    -> repeat queries return instantly (5-min TTL).
     """
+    try:
+        max_results = max(1, min(int(max_results), 96))
+    except (TypeError, ValueError):
+        max_results = 10
     cache_key = f"{query.lower().strip()}|{max_results}"
     now = _time.time()
 
@@ -1123,6 +1274,11 @@ def clear_history(client_id=""):
     return True
 
 
+def delete_history_entry(entry_id, client_id=""):
+    """Delete one history entry belonging to this visitor."""
+    return cache_db.delete_history_entry(entry_id, client_id)
+
+
 # ─── Direct MP3 Download (no yt-dlp — purely HTTP) ───────────────────────────
 
 def _save_history_entry_direct(task, filepath):
@@ -1131,12 +1287,14 @@ def _save_history_entry_direct(task, filepath):
         "id": task.id,
         "title": task.title or os.path.basename(filepath).replace("_", " ").rsplit(".", 1)[0],
         "url": task.url,
-        "artist": "Halmblog.com",
+        "artist": getattr(task, "artist", "") or "Halmblog.com",
         "quality": task.quality,
         "filepath": filepath,
         "filename": os.path.basename(filepath),
         "duration": "",
         "thumbnail": task.thumbnail or "",
+        "dl_type": "audio",
+        "source": "halmblog",
         "downloaded_at": datetime.now().isoformat(),
     }
 
@@ -1164,6 +1322,8 @@ def _stream_mp3(task, resp, out_path):
 
             # Respect pause
             task._pause_event.wait()
+            if task._cancel_event.is_set():
+                raise Exception("Cancelled by user")
 
             if not chunk:
                 continue
@@ -1194,21 +1354,28 @@ def _run_direct_download(task):
     fallback_url (a Wayback serving URL captured with the page), retries
     from there so downloads still work from an IP-blocked server.
     """
+    if task._cancel_event.is_set():
+        task.status = "error"
+        task.error_message = "Cancelled by user"
+        return
+    task._pause_event.wait()   # paused while queued
+    if task._cancel_event.is_set():
+        task.status = "error"
+        task.error_message = "Cancelled by user"
+        return
+    task._started = True
+    part_path = ""
     try:
         out_dir = task.output_dir
         os.makedirs(out_dir, exist_ok=True)
 
-        # Build a safe filename: Title by Artist
+        # Build a safe filename: Title by Artist (+ short id to avoid collisions)
         artist = getattr(task, "artist", "")
         title = task.title or "song"
-        if artist:
-            raw_name = f"{title} by {artist}"
-        else:
-            raw_name = title
-        safe_name = "".join(c for c in raw_name if c.isalnum() or c in (" ", "-", "_")).strip()
-        if not safe_name:
-            safe_name = "ghana_song"
+        raw_name = f"{title} by {artist}" if artist else title
+        safe_name = _safe_filename(raw_name, max_len=120)
         out_path = os.path.join(out_dir, f"{safe_name}-{task.id}.mp3")
+        part_path = out_path + ".part"
 
         headers = {
             "User-Agent": (
@@ -1223,20 +1390,46 @@ def _run_direct_download(task):
 
         source_url = task.url
         fallback_url = getattr(task, "fallback_url", None)
-        try:
-            with _requests.get(source_url, headers=headers, stream=True, timeout=30) as resp:
+
+        def _fetch_to_part(url, timeout):
+            with _requests.get(url, headers=headers, stream=True, timeout=timeout) as resp:
                 resp.raise_for_status()
-                _stream_mp3(task, resp, out_path)
-        except _requests.HTTPError:
-            if not fallback_url:
-                raise
-            logger.warning(
-                "Direct MP3 blocked (%s) — retrying via Wayback fallback %s",
-                source_url, fallback_url,
-            )
-            with _requests.get(fallback_url, headers=headers, stream=True, timeout=90) as resp:
-                resp.raise_for_status()
-                _stream_mp3(task, resp, out_path)
+                _stream_mp3(task, resp, part_path)
+
+        last_exc = None
+        for attempt in range(1, 3):
+            if task._cancel_event.is_set():
+                raise Exception("Cancelled by user")
+            try:
+                _fetch_to_part(source_url, (10, 45))
+                last_exc = None
+                break
+            except _requests.HTTPError as exc:
+                last_exc = exc
+                # 4xx/5xx on the primary: try Wayback fallback immediately
+                if fallback_url and exc.response is not None and exc.response.status_code >= 400:
+                    break
+                if attempt < 2:
+                    _time.sleep(1.5)
+            except _requests.RequestException as exc:
+                last_exc = exc
+                if attempt < 2:
+                    _time.sleep(1.5)
+
+        if last_exc is not None:
+            if fallback_url:
+                logger.warning(
+                    "Direct MP3 failed (%s) — retrying via Wayback fallback %s",
+                    source_url, fallback_url,
+                )
+                if os.path.isfile(part_path):
+                    os.remove(part_path)
+                _fetch_to_part(fallback_url, (10, 90))
+            else:
+                raise last_exc
+
+        os.replace(part_path, out_path)
+        part_path = ""
 
         # Embed metadata into the downloaded MP3
         try:
@@ -1255,13 +1448,17 @@ def _run_direct_download(task):
         logger.info("Direct download complete: %s → %s", task.title, task.filename)
 
     except Exception as e:
-        if "out_path" in locals() and os.path.isfile(out_path):
-            try:
-                os.remove(out_path)
-            except OSError:
-                logger.warning("Could not clean up incomplete MP3: %s", out_path)
+        for p in (part_path,):
+            if p and os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
         task.status = "error"
         task.error_message = _friendly_error(e)
+        task.progress = 0
+        task.speed = ""
+        task.eta = ""
         logger.error("Direct download failed for %s: %s", task.url, e)
 
 
@@ -1294,6 +1491,7 @@ def start_direct_download(url, title="", artist="", thumbnail="", output_dir=Non
     """
     output_dir = output_dir or config.DEFAULT_DOWNLOAD_DIR
     task = DownloadTask(url, output_dir, quality, dl_type="audio")
+    task.source = "halmblog"
     task.title = title or url.split("/")[-1].rsplit(".", 1)[0].replace("-", " ").replace("_", " ")
     task.artist = artist
     task.thumbnail = thumbnail
@@ -1302,7 +1500,6 @@ def start_direct_download(url, title="", artist="", thumbnail="", output_dir=Non
     with download_lock:
         active_downloads[task.id] = task
 
-    thread = threading.Thread(target=_run_direct_download, args=(task,), daemon=True)
-    thread.start()
+    _executor.submit(_run_direct_download, task)
 
     return [task]

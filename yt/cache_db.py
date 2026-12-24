@@ -376,8 +376,10 @@ def add_history_entry(entry: dict, client_id: str = "") -> None:
             mine = [h for h in history if h.get("_client", "") == (client_id or "")][:HISTORY_LIMIT]
             others = [h for h in history if h.get("_client", "") != (client_id or "")]
             os.makedirs(DATA_DIR, exist_ok=True)
-            with open(LEGACY_HISTORY_JSON, "w", encoding="utf-8") as f:
+            tmp = LEGACY_HISTORY_JSON + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump((mine + others)[:HISTORY_GLOBAL_LIMIT], f, indent=2, ensure_ascii=False)
+            os.replace(tmp, LEGACY_HISTORY_JSON)
         return
     with _pg_pool().connection() as conn:
         with conn.transaction():
@@ -415,9 +417,38 @@ def clear_history(client_id: str = "") -> None:
         with _history_lock:
             history = [h for h in _json_history_load() if h.get("_client", "") != (client_id or "")]
             if os.path.exists(LEGACY_HISTORY_JSON):
-                with open(LEGACY_HISTORY_JSON, "w", encoding="utf-8") as f:
+                tmp = LEGACY_HISTORY_JSON + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=2, ensure_ascii=False)
+                os.replace(tmp, LEGACY_HISTORY_JSON)
         return
     with _pg_pool().connection() as conn:
         conn.execute("DELETE FROM history WHERE client_id = %s", (client_id or "",))
         conn.commit()
+
+
+def delete_history_entry(entry_id: str, client_id: str = "") -> bool:
+    """Delete one history entry belonging to this visitor."""
+    if not USE_POSTGRES:
+        with _history_lock:
+            history = _json_history_load()
+            keep, removed = [], False
+            for h in history:
+                if h.get("id") == entry_id and h.get("_client", "") == (client_id or "") and not removed:
+                    removed = True
+                    continue
+                keep.append(h)
+            if not removed:
+                return False
+            tmp = LEGACY_HISTORY_JSON + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(keep, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, LEGACY_HISTORY_JSON)
+            return True
+    with _pg_pool().connection() as conn:
+        cur = conn.execute(
+            "DELETE FROM history WHERE id = %s AND client_id = %s",
+            (entry_id, client_id or ""),
+        )
+        conn.commit()
+        return cur.rowcount > 0

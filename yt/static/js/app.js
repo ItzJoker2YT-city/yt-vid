@@ -56,8 +56,19 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(refreshConnectionStatus, 30000);
     initSearchForm();
     initArtistBrowser();
+    initHistoryControls();
+    initGhanaControls();
     loadHistoryIds();   // pre-load so badges are ready
     startPolling();
+    // Restore the active tab from the URL hash (refresh keeps your place)
+    try {
+        const wanted = (location.hash || '').replace('#', '');
+        if (wanted && document.querySelector(`.nav-tab[data-tab="${wanted}"]`)) switchTab(wanted);
+    } catch (_) {}
+    // PWA: register service worker for an installable, offline-capable shell
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
 });
 
 
@@ -81,9 +92,10 @@ function switchTab(tabName) {
     document.querySelector(`.nav-tab[data-tab="${tabName}"]`)?.classList.add('active');
     document.getElementById(`panel-${tabName}`)?.classList.add('active');
 
+    try { history.replaceState(null, '', '#' + tabName); } catch (_) {}
     if (tabName === 'history') loadHistory();
     if (tabName === 'search') loadHistoryIds(); // refresh badges
-    if (tabName === 'ghana-music') loadGhanaMusic();
+    if (tabName === 'ghana-music' && !_ghanaEverLoaded) loadGhanaMusic();
 }
 
 // ─── History IDs (for Already-Downloaded badges) ──────────────────────────
@@ -457,6 +469,7 @@ function updateTaskInPlace(el, task) {
                 <button class="btn btn-sm btn-secondary btn-icon" onclick="removeDownload('${task.id}')" title="Remove">🗑️</button>`;
         } else if (task.status === 'error') {
             actionsHtml = `
+                <button class="btn btn-sm btn-secondary btn-icon" onclick="retryDownload('${task.id}')" title="Retry">↻</button>
                 <button class="btn btn-sm btn-secondary btn-icon" onclick="removeDownload('${task.id}')" title="Remove">🗑️</button>`;
         } else if (task.status === 'queued') {
             actionsHtml = `
@@ -466,11 +479,15 @@ function updateTaskInPlace(el, task) {
     }
 
 
-    // Update filename display if done
+    // Update filename display if done (+ inline audio preview for audio tasks)
     if (task.status === 'done' && task.filename) {
         const fileDisplay = el.querySelector('.file-display');
         if (!fileDisplay) {
             el.querySelector('.download-info').insertAdjacentHTML('beforeend', `<div class="file-display" style="font-size:0.78rem;color:var(--success);margin-top:0.3rem">📁 ${escapeHtml(task.filename)}</div>`);
+        }
+        if (task.has_file && task.dl_type !== 'video' && !el.querySelector('.queue-preview')) {
+            el.querySelector('.download-info').insertAdjacentHTML('beforeend',
+                `<audio class="queue-preview" controls preload="none" src="/api/stream/${task.id}"></audio>`);
         }
     }
 }
@@ -517,6 +534,7 @@ function renderDownloadItem(task) {
             <button class="btn btn-sm btn-secondary btn-icon" onclick="removeDownload('${task.id}')" title="Remove">🗑️</button>`;
     } else if (task.status === 'error') {
         actionsHtml = `
+            <button class="btn btn-sm btn-secondary btn-icon" onclick="retryDownload('${task.id}')" title="Retry">↻</button>
             <button class="btn btn-sm btn-secondary btn-icon" onclick="removeDownload('${task.id}')" title="Remove">🗑️</button>`;
     } else if (task.status === 'queued') {
         actionsHtml = `
@@ -548,6 +566,7 @@ function renderDownloadItem(task) {
                 </div>` : ''}
                 ${errorHtml}
                 ${task.status === 'done' && task.filename ? `<div class="file-display" style="font-size:0.78rem;color:var(--success);margin-top:0.3rem">📁 ${escapeHtml(task.filename)}</div>` : ''}
+                ${task.status === 'done' && task.has_file && task.dl_type !== 'video' ? `<audio class="queue-preview" controls preload="none" src="/api/stream/${task.id}"></audio>` : ''}
             </div>
             <div class="download-actions">${actionsHtml}</div>
         </div>`;
@@ -601,38 +620,98 @@ async function removeDownload(id) {
     pollStatus(); // Refresh immediately
 }
 
-// ─── Polling ─────────────────────────────────────────────────────────────
-function startPolling() {
-    pollingInterval = setInterval(pollStatus, 1500);
-}
-
-async function pollStatus() {
+async function retryDownload(id) {
     try {
-        const res = await fetch('/api/status');
+        const res = await fetch(`/api/task/${id}/retry`, { method: 'POST' });
         const data = await res.json();
-        updateQueue(data.tasks || []);
+        if (data.error) { showToast(data.error, 'error'); return; }
+        showToast('↻ Retrying download…', 'info');
+        pollStatus();
     } catch {
-        // Silently ignore polling errors
+        showToast('Network error — is the server running?', 'error');
     }
 }
 
+// ─── Polling (adaptive: fast while active, slow when idle, paused when hidden) ─
+let pollingTimer = null;
+let _pollFails = 0;
+let _taskPrevStatus = new Map();
+
+function startPolling() {
+    clearTimeout(pollingTimer);
+    pollStatus();
+}
+
+async function pollStatus() {
+    let activeCount = 0;
+    try {
+        const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('status');
+        const data = await res.json();
+        const tasks = data.tasks || [];
+        handleTaskTransitions(tasks);
+        activeCount = tasks.filter(t => ['queued', 'downloading', 'converting', 'paused'].includes(t.status)).length;
+        updateQueue(tasks);
+        _pollFails = 0;
+    } catch {
+        _pollFails += 1;
+    } finally {
+        clearTimeout(pollingTimer);
+        const delay = activeCount > 0 ? 1500 : 8000;
+        pollingTimer = setTimeout(() => {
+            if (document.hidden) { pollingTimer = setTimeout(pollStatus, 4000); return; }
+            pollStatus();
+        }, delay);
+        document.title = activeCount > 0
+            ? `(${activeCount}) YT Studio — Your media workspace`
+            : 'YT Studio — Your media workspace';
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollStatus();
+});
+
+function handleTaskTransitions(tasks) {
+    const seen = new Set();
+    for (const task of tasks) {
+        seen.add(task.id);
+        const prev = _taskPrevStatus.get(task.id);
+        if (prev && prev !== task.status) {
+            if (task.status === 'done') {
+                showToast(`✅ Download ready: ${task.title || 'audio'}`, 'success');
+                notifyUser('Download ready', task.title || 'Your download is ready to save.');
+            } else if (task.status === 'error' && task.error_message && !/cancel/i.test(task.error_message)) {
+                showToast(`❌ ${task.title || 'Download'} failed: ${task.error_message}`, 'error');
+            }
+        }
+        _taskPrevStatus.set(task.id, task.status);
+    }
+    for (const id of [..._taskPrevStatus.keys()]) {
+        if (!seen.has(id)) _taskPrevStatus.delete(id);
+    }
+}
+
+function notifyUser(title, body) {
+    try {
+        if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification(title, { body, icon: '/static/icon.svg' });
+        }
+    } catch (_) { /* ignore */ }
+}
+
 // ─── YouTube Search ──────────────────────────────────────────────────────
-let _searchDebounce = null;
 function initSearchForm() {
     const input = document.getElementById('search-input');
     const btn   = document.getElementById('search-btn');
 
     btn.addEventListener('click', () => doSearch());
 
-    // Enter key fires immediately; typing debounces 500ms
+    // Enter key fires immediately; typing does NOT auto-search YouTube
+    // (every search runs yt-dlp server-side, so auto-search was slow).
     input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { clearTimeout(_searchDebounce); doSearch(); }
-    });
-    input.addEventListener('input', () => {
-        clearTimeout(_searchDebounce);
-        _searchDebounce = setTimeout(() => {
-            if (input.value.trim().length > 2) doSearch();
-        }, 500);
+        if (e.key === 'Enter') { e.preventDefault(); doSearch(); }
+        if (e.key === 'Escape') { input.value = ''; }
     });
 }
 
@@ -643,7 +722,8 @@ function initArtistBrowser() {
     const filterInput = document.getElementById('artist-filter');
     if (!grid) return;
 
-    const unique = [...new Set(GHANA_ARTISTS)];
+    // Case-insensitive de-dupe ("Darkovibes"/"DarkoVibes", "Kwame Yogot" x2 …)
+    const unique = [...new Map(GHANA_ARTISTS.map(n => [n.toLowerCase(), n])).values()];
 
     // Trending strip — NO string literals in onclick, uses data-artist attribute
     const trendingHtml = `
@@ -651,7 +731,7 @@ function initArtistBrowser() {
             <span class="trending-label">🔥 Trending</span>
             ${TRENDING_ARTISTS.map(name => `
                 <button class="artist-pill trending-pill"
-                        data-artist="${escapeHtml(name)}"
+                        data-artist="${escapeAttr(name)}"
                         onclick="searchArtist(this.dataset.artist, this)">
                     <span>${escapeHtml(name)}</span>
                 </button>`).join('')}
@@ -661,10 +741,10 @@ function initArtistBrowser() {
     // Full list — safe onclick via data attribute
     const allHtml = unique.map((name, i) => `
         <button class="artist-pill"
-                data-artist="${escapeHtml(name)}"
+                data-artist="${escapeAttr(name)}"
                 id="pill-${i}"
                 onclick="searchArtist(this.dataset.artist, this)"
-                title="Search latest songs by ${escapeHtml(name)}">
+                title="Search latest songs by ${escapeAttr(name)}">
             <span class="artist-num">${i + 1}</span>
             <span>${escapeHtml(name)}</span>
         </button>`).join('');
@@ -769,19 +849,18 @@ function renderAlbums(albums) {
         return `
         <div class="album-card">
             <div class="album-thumb">
-                <img src="${escapeHtml(a.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">
+                <img src="${escapeAttr(a.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">
                 <div class="album-type-badge">💿 Album</div>
             </div>
             <div class="album-info">
-                <div class="album-title" title="${escapeHtml(a.title)}">${escapeHtml(a.title)}</div>
-                <div class="album-meta">${escapeHtml(a.channel)}${trackInfo ? ' · ' + trackInfo : ''}</div>
+                <div class="album-title" title="${escapeAttr(a.title)}">${escapeHtml(a.title)}</div>
+                <div class="album-meta">${escapeHtml(a.channel)}${trackInfo ? ' · ' + escapeHtml(trackInfo) : ''}</div>
                 <div class="album-actions">
-                    <button class="btn btn-sm btn-secondary"
-                            onclick="window.open('${escapeHtml(a.url)}','_blank')">
+                    <a class="btn btn-sm btn-secondary" href="${escapeAttr(a.url)}" target="_blank" rel="noopener noreferrer">
                         👁️ View
-                    </button>
+                    </a>
                     <button class="btn btn-sm btn-primary"
-                            onclick="downloadAlbum('${escapeHtml(a.url)}', this)">
+                            onclick="downloadAlbum('${jsStr(a.url)}', this)">
                         ⬇️ Download All
                     </button>
                 </div>
@@ -907,8 +986,8 @@ function renderSearchResults() {
         return `
         <div class="search-result-card">
             <div class="search-thumb">
-                ${r.thumbnail ? `<img src="${r.thumbnail}" alt="" loading="lazy">` : ''}
-                <div class="search-duration">${r.duration}</div>
+                ${r.thumbnail ? `<img src="${escapeAttr(r.thumbnail)}" alt="" loading="lazy">` : ''}
+                <div class="search-duration">${escapeHtml(r.duration || '')}</div>
                 ${alreadyDl ? '<div class="already-dl-overlay">✅</div>' : ''}
             </div>
             <div class="search-info">
@@ -916,15 +995,15 @@ function renderSearchResults() {
                 <div class="channel">${escapeHtml(r.channel)}${viewsStr ? ' · ' + viewsStr : ''}</div>
                 ${dlBadge}
                 <div class="dl-row">
-                    <select class="fmt-select" id="fmt-${escapeHtml(taskKey)}">
+                    <select class="fmt-select" id="fmt-${escapeAttr(taskKey)}">
                         <option value="audio">🎵 MP3 320kbps</option>
                         <option value="video">🎥 MP4 HD</option>
                     </select>
                     <button class="btn btn-primary btn-sm" style="flex:1"
-                            data-key="${escapeHtml(taskKey)}"
+                            data-key="${escapeAttr(taskKey)}"
                             data-dl-type="audio"
                             ${dlActive ? 'disabled' : ''}
-                            onclick="downloadFromSearch('${escapeHtml(r.url)}', '${escapeHtml(taskKey)}', this)"
+                            onclick="downloadFromSearch('${jsStr(r.url)}', '${jsStr(taskKey)}', this)"
                     >⬇️ Download</button>
                 </div>
                 <div class="search-progress-wrap"></div>
@@ -1067,6 +1146,7 @@ async function downloadFromSearch(url, taskKey, btnEl) {
     const sel = document.getElementById(`fmt-${taskKey}`);
     const dlType = sel ? sel.value : 'audio';
     const quality = dlType === 'video' ? 'best' : '320'; // always highest
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Queuing...'; }
 
     try {
         const res = await fetch('/api/download', {
@@ -1077,16 +1157,22 @@ async function downloadFromSearch(url, taskKey, btnEl) {
         const data = await res.json();
         if (data.error) {
             showToast(data.error, 'error');
+            if (btnEl) { btnEl.disabled = false; btnEl.textContent = '⬇️ Download'; }
         } else {
             const label = dlType === 'video' ? 'MP4' : 'MP3 (320kbps)';
             showToast(`⬇️ Queued ${label} download!`, 'success');
             const taskId = (data.tasks && data.tasks[0] && data.tasks[0].id) || null;
-            startSearchTask(taskKey, taskId, dlType);
+            if (taskId) {
+                startSearchTask(taskKey, taskId, dlType);
+            } else if (btnEl) {
+                btnEl.disabled = false; btnEl.textContent = '⬇️ Download';
+            }
             // Refresh history IDs so badge appears
             loadHistoryIds();
         }
     } catch {
         showToast('Network error — is the server running?', 'error');
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = '⬇️ Download'; }
     }
 }
 
@@ -1105,54 +1191,175 @@ function togglePlaylistGroup(groupId) {
 }
 
 // ─── History ─────────────────────────────────────────────────────────────
+let _historyItems = [];
+let _historyQuery = "";
+let _historySearchTimer = null;
+
+function initHistoryControls() {
+    const search = document.getElementById('history-search');
+    if (search) {
+        search.addEventListener('input', () => {
+            clearTimeout(_historySearchTimer);
+            _historySearchTimer = setTimeout(() => {
+                _historyQuery = search.value.trim();
+                loadHistory();
+            }, 300);
+        });
+    }
+    const clearBtn = document.getElementById('history-clear-btn');
+    if (clearBtn) clearBtn.addEventListener('click', clearHistory);
+    const list = document.getElementById('history-list');
+    if (list) {
+        list.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-history-action]');
+            if (!btn) return;
+            const id = btn.dataset.id;
+            if (btn.dataset.historyAction === 'redownload') redownloadHistory(id, btn);
+            else if (btn.dataset.historyAction === 'delete') deleteHistoryItem(id);
+        });
+    }
+}
+
 async function loadHistory() {
     const container = document.getElementById('history-list');
     container.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--text-muted)"><span class="spinner"></span> Loading...</div>';
 
     try {
-        const res = await fetch('/api/history');
+        const qs = _historyQuery ? `?q=${encodeURIComponent(_historyQuery)}` : '';
+        const res = await fetch('/api/history' + qs);
         const data = await res.json();
-        renderHistory(data.history || []);
+        _historyItems = data.history || [];
+        const countEl = document.getElementById('history-count');
+        if (countEl) countEl.textContent = _historyItems.length ? `(${_historyItems.length})` : '';
+        renderHistory(_historyItems);
     } catch {
         container.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--danger)">Failed to load history.</div>';
     }
+}
+
+function historyTypeLabel(item) {
+    const isVid = item.dl_type === 'video' || ['1080p', '720p', '480p', 'best'].includes(String(item.quality));
+    if (isVid) return `MP4 ${item.quality || ''}`.trim();
+    if (item.source === 'halmblog') return 'MP3 · original quality';
+    return /^\d+$/.test(String(item.quality)) ? `MP3 · ${item.quality} kbps` : 'MP3';
 }
 
 function renderHistory(items) {
     const container = document.getElementById('history-list');
 
     if (items.length === 0) {
-        container.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--text-muted)">No downloads yet.</div>';
+        container.innerHTML = `<div style="text-align:center;padding:2rem;color:var(--text-muted)">${_historyQuery ? 'No history entries match your search.' : 'No downloads yet.'}</div>`;
         return;
     }
 
-    container.innerHTML = items.map(item => `
+    container.innerHTML = items.map(item => {
+        const thumb = item.thumbnail
+            ? `<img src="${escapeAttr(item.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">`
+            : (item.dl_type === 'video' ? '🎥' : '🎵');
+        return `
         <div class="history-item">
-            <div class="history-thumb">🎵</div>
+            <div class="history-thumb">${thumb}</div>
             <div class="history-info">
-                <div class="title">${escapeHtml(item.title)}</div>
-                <div class="meta">${escapeHtml(item.artist)} · ${/^\d+$/.test(String(item.quality)) ? `${item.quality} kbps` : 'Original quality'} · ${formatDate(item.downloaded_at)}</div>
+                <div class="title">${escapeHtml(item.title || 'Untitled')}</div>
+                <div class="meta">${escapeHtml(item.artist || 'Unknown')} · ${escapeHtml(historyTypeLabel(item))} · ${escapeHtml(formatDate(item.downloaded_at))}</div>
             </div>
-            <button class="btn btn-sm btn-secondary"
-                    onclick="downloadFromSearch('${escapeHtml(item.url)}')">
-                🔄 Re-download
-            </button>
-        </div>`).join('');
+            <div class="history-row-actions">
+                <button class="btn btn-sm btn-secondary" data-history-action="redownload" data-id="${escapeAttr(item.id || '')}">🔄 Re-download</button>
+                <button class="btn btn-sm btn-secondary btn-icon" data-history-action="delete" data-id="${escapeAttr(item.id || '')}" title="Delete entry" aria-label="Delete entry">🗑️</button>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+async function redownloadHistory(id, btnEl) {
+    const item = _historyItems.find(i => String(i.id) === String(id));
+    if (!item || !item.url) return;
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Queuing...'; }
+    try {
+        let res;
+        const src = item.source || ((item.url || '').includes('halmblog.com') ? 'halmblog' : 'youtube');
+        if (src === 'halmblog') {
+            res = await fetch('/api/ghana-music/download', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    mp3_url: item.url, fallback_url: item.mp3_url_fallback || '',
+                    title: item.title || '', artist: item.artist || '', thumbnail: item.thumbnail || ''
+                })
+            });
+        } else {
+            const dlType = item.dl_type === 'video' ? 'video' : 'audio';
+            res = await fetch('/api/download', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ urls: [item.url], quality: dlType === 'video' ? 'best' : '320', dl_type: dlType })
+            });
+        }
+        const data = await res.json();
+        if (data.error) showToast(data.error, 'error');
+        else showToast('⬇️ Re-download queued — check the Downloader tab.', 'success');
+    } catch {
+        showToast('Network error — is the server running?', 'error');
+    } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = '🔄 Re-download'; }
+    }
+}
+
+async function deleteHistoryItem(id) {
+    if (!id) return;
+    try {
+        const res = await fetch('/api/history/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id })
+        });
+        if (!res.ok) { showToast('Could not delete that entry.', 'error'); return; }
+        showToast('History entry deleted', 'info');
+        loadHistory();
+        loadHistoryIds();
+    } catch {
+        showToast('Network error — is the server running?', 'error');
+    }
+}
+
+function uiConfirm(message, confirmLabel = 'Confirm') {
+    return new Promise((resolve) => {
+        const root = document.getElementById('modal-root') || document.body;
+        const wrap = document.createElement('div');
+        wrap.className = 'modal-backdrop';
+        wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+            <div class="modal-message">${escapeHtml(message)}</div>
+            <div class="modal-actions">
+                <button class="btn btn-sm btn-secondary" data-modal="cancel">Cancel</button>
+                <button class="btn btn-sm btn-danger" data-modal="ok">${escapeHtml(confirmLabel)}</button>
+            </div></div>`;
+        const close = (val) => { wrap.remove(); resolve(val); };
+        wrap.addEventListener('click', (e) => {
+            if (e.target === wrap) return close(false);
+            const b = e.target.closest('[data-modal]');
+            if (!b) return;
+            close(b.dataset.modal === 'ok');
+        });
+        root.appendChild(wrap);
+        wrap.querySelector('[data-modal="cancel"]')?.focus();
+    });
 }
 
 async function clearHistory() {
-    if (!confirm('Clear all download history?')) return;
+    if (!(await uiConfirm('Clear all download history? This only removes your history list.', 'Clear history'))) return;
     await fetch('/api/history/clear', { method: 'POST' });
     loadHistory();
     showToast('History cleared', 'info');
 }
 
 // ─── Toast Notifications ─────────────────────────────────────────────────
+let _toastSeq = 0;
 function showToast(message, type = 'info') {
     const container = document.getElementById('toast-container');
-    const id = 'toast-' + Date.now();
-
+    const id = 'toast-' + (++_toastSeq);
     const iconMap = { success: '✅', error: '❌', info: 'ℹ️' };
+
+    while (container.children.length >= 3) container.firstElementChild.remove();
 
     const el = document.createElement('div');
     el.className = `toast toast-${type}`;
@@ -1160,12 +1367,13 @@ function showToast(message, type = 'info') {
     el.innerHTML = `
         <span class="toast-icon">${iconMap[type] || 'ℹ️'}</span>
         <span class="toast-message">${escapeHtml(message)}</span>
-        <button class="toast-close" onclick="dismissToast('${id}')">✕</button>`;
+        <button class="toast-close" onclick="dismissToast('${id}')" aria-label="Dismiss">✕</button>`;
 
     container.appendChild(el);
 
-    // Auto-dismiss after 4s
-    setTimeout(() => dismissToast(id), 4000);
+    let timer = setTimeout(() => dismissToast(id), 4500);
+    el.addEventListener('mouseenter', () => clearTimeout(timer));
+    el.addEventListener('mouseleave', () => { timer = setTimeout(() => dismissToast(id), 2500); });
 }
 
 function dismissToast(id) {
@@ -1190,6 +1398,55 @@ let _ghanaRefreshTimer = null;    // auto-refresh timer when on Ghana Music tab
 let _lastGhanaSongCount = 0;       // detect new additions
 let _lastGhanaTopUrl = "";         // compare first song to detect new posts
 let _ghanaTasks = new Map();       // page_url -> { task_id, timer, status, progress, filename, error_message }
+let _ghanaEverLoaded = false;      // keep page/search state across tab switches
+let _ghanaFilter = "";             // live client-side filter
+let _ghanaSort = "latest";         // latest | title | artist
+let _ghanaVisibleSongs = [];       // currently rendered (filtered/sorted) songs
+
+// ─── Ghana client-side filter / sort / preview controls ─────────────────
+function initGhanaControls() {
+    const filterInput = document.getElementById('ghana-live-filter');
+    if (filterInput) {
+        filterInput.addEventListener('input', () => {
+            _ghanaFilter = filterInput.value;
+            renderGhanaMusic(_ghanaSongs);
+        });
+    }
+    const sortSelect = document.getElementById('ghana-sort');
+    if (sortSelect) {
+        sortSelect.addEventListener('change', () => {
+            _ghanaSort = sortSelect.value;
+            renderGhanaMusic(_ghanaSongs);
+        });
+    }
+    // Audio preview (single shared <audio> element, no extra network calls)
+    document.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-preview-url]');
+        if (!btn) return;
+        const audio = document.getElementById('preview-audio');
+        if (!audio) return;
+        const url = btn.dataset.previewUrl;
+        if (!url) return;
+        if (!audio.paused && audio.dataset.currentUrl === url) {
+            audio.pause();
+            return;
+        }
+        document.querySelectorAll('[data-preview-url].playing').forEach(b => {
+            b.classList.remove('playing');
+            b.textContent = '▶';
+        });
+        audio.dataset.currentUrl = url;
+        audio.src = url;
+        audio.play().catch(() => showToast('Preview is not available for this song.', 'info'));
+        btn.classList.add('playing');
+        btn.textContent = '⏸';
+        audio.onended = () => {
+            btn.classList.remove('playing');
+            btn.textContent = '▶';
+            audio.dataset.currentUrl = '';
+        };
+    });
+}
 
 // ─── Auto-refresh Ghana Music every 30s when on the tab ─────────────────
 function startGhanaAutoRefresh() {
@@ -1268,6 +1525,7 @@ async function loadGhanaMusicPage(page) {
     if (!grid) return;
     if (_ghanaLoading) return;
     _ghanaLoading = true;
+    _ghanaEverLoaded = true;
 
     if (currentGhanaPage !== page) {
         _ghanaSelected.clear();
@@ -1331,9 +1589,7 @@ async function loadGhanaMusicPage(page) {
             _lastGhanaTopUrl = _ghanaSongs[0].page_url;
         }
     } catch (e) {
-        if (!grid.querySelector('.spinner')) {
-            grid.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--danger)">Failed to load Ghana music. Check your connection.</div>';
-        }
+        grid.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--danger)">Failed to load Ghana music. Check your connection.</div>';
     } finally {
         _ghanaLoading = false;
         if (btn) btn.disabled = false;
@@ -1424,12 +1680,27 @@ function renderGhanaMusic(songs) {
     const grid = document.getElementById('ghana-music-grid');
     if (!grid) return;
 
-    if (songs.length === 0) {
-        grid.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--text-muted)">No songs found in the cached archive. Try another artist or title.</div>';
+    // Client-side filter + sort of the loaded page
+    let visible = (songs || []).slice();
+    const fq = (_ghanaFilter || '').toLowerCase().trim();
+    if (fq) {
+        visible = visible.filter(s =>
+            (s.title || '').toLowerCase().includes(fq) ||
+            (s.artist || '').toLowerCase().includes(fq));
+    }
+    if (_ghanaSort === 'title') {
+        visible.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    } else if (_ghanaSort === 'artist') {
+        visible.sort((a, b) => (a.artist || '').localeCompare(b.artist || ''));
+    }
+    _ghanaVisibleSongs = visible;
+
+    if (visible.length === 0) {
+        grid.innerHTML = '<div style="text-align:center;padding:2rem;color:var(--text-muted)">No songs found. Try another artist, title or filter.</div>';
         return;
     }
 
-    grid.innerHTML = songs.map((s, idx) => {
+    grid.innerHTML = visible.map((s, idx) => {
         const hasMp3 = Boolean(s.mp3_url);
         const selected = _ghanaSelected.has(s.page_url);
         const dlActive = _ghanaTasks.has(s.page_url);
@@ -1437,11 +1708,11 @@ function renderGhanaMusic(songs) {
         return `
         <div class="ghana-song-card ${selected ? 'selected' : ''}" data-idx="${idx}" data-url="${escapeAttr(s.page_url)}">
             <div class="ghana-thumb">
-                ${s.thumbnail ? `<img src="${escapeHtml(s.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
+                ${s.thumbnail ? `<img src="${escapeAttr(s.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
             </div>
             <div class="ghana-info">
                 <div class="ghana-artist">${s.artist ? escapeHtml(s.artist) : ''}</div>
-                <div class="ghana-title">${escapeHtml(s.title)}</div>
+                <div class="ghana-title">${highlightGhanaText(s.title, fq)}</div>
                 <div class="ghana-meta">${escapeHtml(s.date)}</div>
                 <div class="ghana-actions">
                     <label class="ghana-check">
@@ -1462,7 +1733,8 @@ function renderGhanaMusic(songs) {
                             🔍 Find MP3
                            </button>`
                     }
-                    <button class="btn btn-sm btn-secondary" onclick="window.open('${jsStr(s.page_url)}','_blank','noopener,noreferrer')">↗ Source</button>
+                    ${hasMp3 ? `<button class="btn btn-sm btn-secondary btn-icon" data-preview-url="${escapeAttr(s.mp3_url)}" title="Preview" aria-label="Preview song">▶</button>` : ''}
+                    <a class="btn btn-sm btn-secondary" href="${escapeAttr(s.page_url)}" target="_blank" rel="noopener noreferrer">↗ Source</a>
                 </div>
                 <div class="ghana-progress-wrap"></div>
             </div>
@@ -1473,6 +1745,17 @@ function renderGhanaMusic(songs) {
     _ghanaSongs.forEach(s => { if (_ghanaTasks.has(s.page_url)) renderGhanaProgress(s.page_url); });
 
     updateGhanaSelectCount();
+}
+
+function highlightGhanaText(text, query) {
+    const safe = escapeHtml(text || '');
+    if (!query) return safe;
+    try {
+        const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return safe.replace(new RegExp(`(${escaped})`, 'ig'), '<mark class="hl">$1</mark>');
+    } catch (_) {
+        return safe;
+    }
 }
 
 // Safely embed a string inside a single-quoted JS string in an inline handler
@@ -1621,12 +1904,19 @@ async function doGhanaSearch() {
         return;
     }
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+    // Wait for any in-flight page load to finish so the new search isn't dropped
+    while (_ghanaLoading) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+    }
     _ghanaSelected.clear();
     updateGhanaSelectCount();
     _ghanaSearchQuery = query;
     currentGhanaPage = 1;
-    await loadGhanaMusicPage(1);
-    if (btn) { btn.disabled = false; btn.textContent = 'Search archive'; }
+    try {
+        await loadGhanaMusicPage(1);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Search archive'; }
+    }
 }
 
 function updateGhanaSelectCount() {
@@ -1789,10 +2079,13 @@ async function downloadSelectedGhana() {
 
 // ─── Utilities ───────────────────────────────────────────────────────────
 function escapeHtml(str) {
-    if (!str) return '';
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
 }
 
 function formatNumber(n) {

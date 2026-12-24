@@ -1529,3 +1529,63 @@ textarea.input-field { min-height:95px; padding:15px; line-height:1.6; }
     color: var(--text-secondary);
     margin: 0;
 }
+
+/* ─── v2.1 upgrades: previews, history actions, modal, highlight ───────── */
+#preview-audio { display: none; }
+.queue-preview {
+    width: 100%;
+    height: 34px;
+    margin-top: 0.45rem;
+    border-radius: 8px;
+}
+.history-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+}
+.history-row-actions {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+    flex-shrink: 0;
+}
+.muted-text { color: var(--text-muted); font-weight: 400; font-size: 0.85rem; }
+mark.hl {
+    background: rgba(253, 203, 110, 0.28);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 2px;
+}
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    animation: fadeIn 0.2s ease;
+}
+.modal {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-hover);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg);
+    max-width: 420px;
+    width: 100%;
+    padding: 1.5rem;
+    animation: fadeUp 0.25s var(--ease-out);
+}
+.modal-message { font-size: 0.95rem; margin-bottom: 1.25rem; line-height: 1.6; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent-light);
+    outline-offset: 2px;
+}
+@media (max-width: 700px) {
+    .history-row-actions { flex-direction: column; align-items: flex-end; }
+}
