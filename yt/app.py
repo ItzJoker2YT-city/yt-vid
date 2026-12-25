@@ -120,6 +120,8 @@ def _harden_response(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.path == "/admin" or request.path.startswith("/api/admin/"):
+        response.headers["Cache-Control"] = "no-store"
     try:
         if (response.status_code == 200
                 and not response.direct_passthrough
@@ -490,6 +492,10 @@ def api_admin_login():
     ip = _client_ip()
     now = time.time()
     with _ADMIN_FAILS_LOCK:
+        if len(_ADMIN_FAILS) > 5000:
+            for key in [k for k, v in _ADMIN_FAILS.items()
+                        if not v or now - v[-1] > _ADMIN_FAIL_WINDOW][:4000]:
+                _ADMIN_FAILS.pop(key, None)
         fails = _ADMIN_FAILS[ip]
         while fails and now - fails[0] > _ADMIN_FAIL_WINDOW:
             fails.popleft()
