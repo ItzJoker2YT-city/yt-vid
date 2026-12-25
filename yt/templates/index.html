@@ -2,59 +2,78 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description" content="Download YouTube videos as high-quality MP3 files with batch support, playlist downloads, and metadata management.">
-    <meta name="theme-color" content="#0a0a0f">
+    <meta name="theme-color" content="#000000">
+    <meta name="color-scheme" content="dark">
     <title>YT Studio — Your media workspace</title>
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap">
     <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
 </head>
 <body>
+    <!-- Ambient scene (aurora orbs + grid) -->
+    <div class="bg-scene" aria-hidden="true">
+        <span class="orb orb-1"></span>
+        <span class="orb orb-2"></span>
+        <span class="orb orb-3"></span>
+        <span class="bg-grid"></span>
+    </div>
+
     <!-- Toast notification container -->
     <div class="toast-container" id="toast-container"></div>
     <div id="modal-root"></div>
 
     <div class="app-wrapper">
-        <!-- ═══ Header ═══ -->
-        <header class="app-header">
+        <!-- ═══ Top bar: brand · navigation · status ═══ -->
+        <header class="topbar">
             <div class="app-logo">
                 <div class="icon" aria-hidden="true">▶</div>
-                <h1>YT Studio<span class="logo-dot">.</span></h1>
+                <div class="logo-text">
+                    <h1>YT Studio<span class="logo-dot">.</span></h1>
+                    <p class="header-caption">Your media workspace</p>
+                </div>
             </div>
+
+            <nav class="nav-tabs" role="tablist" aria-label="Workspace sections">
+                <button class="nav-tab active" data-tab="download" role="tab" aria-selected="true">
+                    <span class="tab-icon" aria-hidden="true">↓</span>
+                    <span class="tab-label">Downloader</span>
+                </button>
+                <button class="nav-tab" data-tab="search" role="tab" aria-selected="false">
+                    <span class="tab-icon" aria-hidden="true">⌕</span>
+                    <span class="tab-label">Discover</span>
+                </button>
+                <button class="nav-tab" data-tab="ghana-music" role="tab" aria-selected="false">
+                    <span class="tab-icon" aria-hidden="true">♫</span>
+                    <span class="tab-label">Ghana Music</span>
+                </button>
+                <button class="nav-tab" data-tab="history" role="tab" aria-selected="false">
+                    <span class="tab-icon" aria-hidden="true">◷</span>
+                    <span class="tab-label">History</span>
+                </button>
+            </nav>
+
             <div class="header-right">
-                <span class="header-caption">Your media workspace</span>
                 <span class="connection-pill" id="connection-status"><span class="connection-dot"></span> Checking connection</span>
             </div>
         </header>
 
-        <!-- ═══ Navigation ═══ -->
-        <nav class="nav-tabs" role="tablist" aria-label="Workspace sections">
-            <button class="nav-tab active" data-tab="download" role="tab" aria-selected="true">
-                <span class="tab-icon" aria-hidden="true">↓</span>
-                <span class="tab-label">Downloader</span>
-            </button>
-            <button class="nav-tab" data-tab="search" role="tab" aria-selected="false">
-                <span class="tab-icon" aria-hidden="true">⌕</span>
-                <span class="tab-label">Discover</span>
-            </button>
-            <button class="nav-tab" data-tab="ghana-music" role="tab" aria-selected="false">
-                <span class="tab-icon" aria-hidden="true">♫</span>
-                <span class="tab-label">Ghana Music</span>
-            </button>
-            <button class="nav-tab" data-tab="history" role="tab" aria-selected="false">
-                <span class="tab-icon" aria-hidden="true">◷</span>
-                <span class="tab-label">History</span>
-            </button>
-        </nav>
-
         <!-- ═══ Download Panel ═══ -->
         <section class="tab-panel active" id="panel-download" role="tabpanel">
             <div class="download-intro">
-                <div>
+                <div class="intro-copy">
                     <p class="eyebrow">YOUR DOWNLOAD DESK</p>
                     <h2>Your media.<br><span>One place.</span></h2>
                     <p>One link or a whole playlist. Choose your format, set your quality, and follow every download in one place.</p>
+                    <div class="hero-chips">
+                        <span class="hero-chip">🎵 MP3 · up to 320 kbps</span>
+                        <span class="hero-chip">🎥 MP4 video</span>
+                        <span class="hero-chip">🇬🇭 Ghana Music</span>
+                    </div>
                 </div>
                 <div class="intro-mark" aria-hidden="true"><span>↓</span></div>
             </div>
@@ -77,15 +96,15 @@
 
                     <div class="inline-row format-row">
                         <div class="format-fields">
-                            <div class="input-group" style="flex:1">
+                            <div class="input-group">
                                 <label for="dl-type">Format</label>
                                 <select id="dl-type" class="input-field" onchange="handleTypeChange()">
                                     <option value="audio">🎵 Audio (MP3)</option>
                                     <option value="video">🎥 Video (MP4)</option>
                                 </select>
                             </div>
-                            <div class="input-group" style="flex:1" id="quality-group">
-                                <label for="quality" id="quality-label">Audio Quality</label>
+                            <div class="input-group" id="quality-group">
+                                <label for="quality" id="quality-label">Audio quality</label>
                                 <select id="quality" class="input-field">
                                     <option value="128">128 kbps — Compact</option>
                                     <option value="192" {% if default_quality == '192' %}selected{% endif %}>192 kbps — Balanced</option>
@@ -110,8 +129,11 @@
 
             <!-- Download Queue -->
             <div class="card queue-card">
-                <div class="queue-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1.25rem;">
-                    <div><span class="section-kicker">02 / TRACK</span><h2 class="card-title" style="margin-bottom:0">Your queue <span class="queue-count" id="queue-count">0</span></h2></div>
+                <div class="queue-header">
+                    <div>
+                        <span class="section-kicker">02 / TRACK</span>
+                        <h2 class="card-title">Your queue <span class="queue-count" id="queue-count">0</span></h2>
+                    </div>
                     <div id="queue-actions">
                         <!-- Global actions like Download All ZIP -->
                     </div>
@@ -144,16 +166,16 @@
 
             <!-- Ghana Artists Browser -->
             <div class="card" id="artists-card">
-                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:1.25rem; flex-wrap:wrap; gap:0.75rem;">
-                    <h2 class="card-title" style="margin-bottom:0"><span class="icon">🇬🇭</span> Ghana Artists</h2>
-                    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+                <div class="panel-head">
+                    <h2 class="card-title"><span class="icon">🇬🇭</span> Ghana Artists</h2>
+                    <div class="panel-head-controls">
                         <label class="latest-toggle" title="Always search for newest releases">
                             <input type="checkbox" id="latest-toggle" checked>
                             <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                            <span style="font-size:0.8rem;color:var(--text-secondary);white-space:nowrap">Latest songs only</span>
+                            <span>Latest songs only</span>
                         </label>
-                        <input type="text" class="input-field" id="artist-filter"
-                               placeholder="Filter artists..." style="width:180px; padding:0.5rem 0.85rem; font-size:0.85rem;">
+                        <input type="text" class="input-field panel-filter" id="artist-filter"
+                               placeholder="Filter artists..." aria-label="Filter artists">
                     </div>
                 </div>
                 <div class="artist-grid" id="artist-grid"></div>
@@ -161,12 +183,12 @@
 
             <!-- Albums Section (shown when an artist is selected) -->
             <div class="card" id="albums-card" style="display:none">
-                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:1.25rem; flex-wrap:wrap; gap:0.5rem;">
-                    <h2 class="card-title" style="margin-bottom:0"><span class="icon">💿</span> Albums <span id="albums-artist-name" style="color:var(--accent-light)"></span></h2>
-                    <span id="albums-status" style="font-size:0.8rem;color:var(--text-muted)"></span>
+                <div class="panel-head">
+                    <h2 class="card-title"><span class="icon">💿</span> Albums <span id="albums-artist-name" class="accent-text"></span></h2>
+                    <span id="albums-status" class="panel-status"></span>
                 </div>
                 <div class="albums-grid" id="albums-grid">
-                    <div style="text-align:center;padding:1.5rem;color:var(--text-muted)"><span class="spinner"></span></div>
+                    <div class="panel-empty"><span class="spinner"></span></div>
                 </div>
             </div>
 
@@ -180,71 +202,72 @@
                 </div>
             </div>
 
-            <div id="search-toolbar" style="display:none; margin-bottom:1rem; flex-wrap:wrap; align-items:center; gap:0.75rem;">
+            <div id="search-toolbar" class="search-toolbar" style="display:none">
                 <label class="latest-toggle" title="Hide videos longer than 15 minutes">
                     <input type="checkbox" id="search-songs-only" onchange="reRenderSearch()">
                     <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                    <span style="font-size:0.8rem;color:var(--text-secondary);white-space:nowrap">🎵 Songs only</span>
+                    <span>🎵 Songs only</span>
                 </label>
-                <select id="search-sort" class="input-field" style="width:auto; padding:0.5rem 0.85rem; font-size:0.85rem;"
-                        onchange="reRenderSearch()">
+                <select id="search-sort" class="input-field" onchange="reRenderSearch()" aria-label="Sort results">
                     <option value="relevance">Sort: Relevance</option>
                     <option value="views">Sort: Most viewed</option>
                 </select>
-                <span id="search-count" style="font-size:0.8rem;color:var(--text-muted);margin-left:auto"></span>
+                <span id="search-count" class="toolbar-count"></span>
             </div>
 
             <div class="search-results" id="search-results">
-                <div style="grid-column: 1/-1; text-align:center; padding:3rem; color:var(--text-muted)">
+                <div class="panel-empty panel-empty-wide">
                     Click an artist above or type a search query to find YouTube videos.
                 </div>
             </div>
-            <div style="text-align:center; margin-top:1.5rem;">
+            <div class="center-row">
                 <button class="btn btn-secondary" id="search-load-more" style="display:none"
                         onclick="loadMoreSearch()">⬇️ Load more results</button>
             </div>
         </section>
 
-
         <!-- ═══ Ghana Music Panel ═══ -->
         <section class="tab-panel" id="panel-ghana-music" role="tabpanel">
-            <!-- Header + Filter -->
             <div class="card">
-                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:1.25rem; flex-wrap:wrap; gap:0.75rem;">
-                    <h2 class="card-title" style="margin-bottom:0"><span class="icon">🇬🇭</span> Ghana Music <span style="font-weight:400;font-size:0.85rem;color:var(--text-muted)">from Halmblog.com</span></h2>
-                    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+                <div class="ghana-head">
+                    <div>
+                        <span class="section-kicker">CURATED ARCHIVE</span>
+                        <h2 class="card-title"><span class="icon">🇬🇭</span> Ghana Music <span class="title-note">from Halmblog.com</span></h2>
+                    </div>
+                    <div class="ghana-head-actions">
                         <button class="btn btn-sm btn-secondary" id="ghana-refresh-btn" onclick="refreshGhanaMusic()">🔄 Check for new songs</button>
                         <button class="btn btn-sm btn-success" id="ghana-download-selected-btn" onclick="downloadSelectedGhana()" disabled>⬇️ Download Selected (<span id="ghana-selected-count">0</span>)</button>
                     </div>
                 </div>
-                <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem">
+                <p class="ghana-desc">
                     Browse the local Ghanaian music archive. Direct MP3 quality depends on the source file.
                 </p>
 
                 <!-- Search bar -->
-                <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
-                    <input type="text" class="input-field" id="ghana-search-input"
-                           placeholder="🔍 Search the archive by artist or title..." style="flex:1; min-width:200px; padding:0.5rem 0.85rem; font-size:0.85rem;"
-                           onkeydown="if(event.key==='Enter')doGhanaSearch()">
-                    <button class="btn btn-sm btn-primary" id="ghana-search-btn" onclick="doGhanaSearch()">Search archive</button>
-                    <button class="btn btn-sm btn-secondary" onclick="document.getElementById('ghana-search-input').value=''; loadGhanaMusic();">Clear</button>
+                <div class="ghana-search-row">
+                    <label class="ghana-search-field">
+                        <span class="search-glyph" aria-hidden="true">⌕</span>
+                        <input type="text" class="input-field" id="ghana-search-input"
+                               placeholder="Search the archive by artist or title..." autocomplete="off"
+                               aria-label="Search Ghana music archive"
+                               onkeydown="if(event.key==='Enter')doGhanaSearch()">
+                    </label>
+                    <button class="btn btn-primary" id="ghana-search-btn" onclick="doGhanaSearch()">Search archive</button>
+                    <button class="btn btn-secondary" onclick="document.getElementById('ghana-search-input').value=''; loadGhanaMusic();">Clear</button>
                 </div>
                 <!-- Bulk select + view controls -->
-                <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
-                    <button class="btn btn-sm btn-secondary" onclick="toggleSelectAllGhana(true)">☑️ Select All</button>
-                    <button class="btn btn-sm btn-secondary" onclick="toggleSelectAllGhana(false)">☐ Deselect All</button>
-                    <input type="text" class="input-field" id="ghana-live-filter" placeholder="Filter loaded songs..." autocomplete="off"
-                           style="width:170px; padding:0.4rem 0.7rem; font-size:0.82rem;">
-                    <select id="ghana-sort" class="input-field" title="Sort songs" aria-label="Sort songs"
-                            style="padding:0.35rem 0.5rem; font-size:0.82rem; width:auto;">
+                <div class="ghana-toolbar">
+                    <button class="btn btn-sm btn-secondary" onclick="toggleSelectAllGhana(true)">☑️ Select all</button>
+                    <button class="btn btn-sm btn-secondary" onclick="toggleSelectAllGhana(false)">☐ Deselect</button>
+                    <input type="text" class="input-field" id="ghana-live-filter" placeholder="Filter loaded songs..." autocomplete="off" aria-label="Filter loaded songs">
+                    <select id="ghana-sort" class="input-field" title="Sort songs" aria-label="Sort songs">
                         <option value="latest">Sort: Latest</option>
                         <option value="title">Sort: Title A–Z</option>
                         <option value="artist">Sort: Artist A–Z</option>
                     </select>
-                    <label style="display:flex; align-items:center; gap:0.4rem; margin-left:auto; font-size:0.82rem; color:var(--text-secondary);">
-                        Show per page
-                        <select id="ghana-page-size" class="input-field" style="padding:0.35rem 0.5rem; font-size:0.82rem; width:auto;"
-                                onchange="changeGhanaPageSize(this.value)">
+                    <span class="toolbar-spacer"></span>
+                    <label class="ghana-page-size">Show per page
+                        <select id="ghana-page-size" class="input-field" onchange="changeGhanaPageSize(this.value)">
                             <option value="5">5</option>
                             <option value="20" selected>20</option>
                             <option value="50">50</option>
@@ -254,21 +277,21 @@
                 </div>
 
                 <div id="ghana-music-grid">
-                    <div style="text-align:center;padding:2rem;color:var(--text-muted)"><span class="spinner"></span> Loading latest Ghana music...</div>
+                    <div class="panel-empty panel-empty-wide"><span class="spinner"></span> Loading latest Ghana music...</div>
                 </div>
 
                 <!-- Pagination -->
-                <div style="display:flex; justify-content:center; align-items:center; gap:0.6rem; margin-top:1.25rem; flex-wrap:wrap;" id="ghana-pagination">
+                <div class="ghana-pagination" id="ghana-pagination">
                     <button class="btn btn-sm btn-secondary" id="ghana-page-prev" onclick="loadGhanaMusicPage(currentGhanaPage-1)">← Prev</button>
-                    <span style="font-size:0.82rem; color:var(--text-secondary);" id="ghana-page-info">Page 1</span>
+                    <span class="ghana-page-info" id="ghana-page-info">Page 1</span>
                     <button class="btn btn-sm btn-secondary" id="ghana-page-next" onclick="loadGhanaMusicPage(currentGhanaPage+1)">Next →</button>
                 </div>
 
                 <!-- Deep cache / loading more -->
-                <div style="text-align:center; margin-top:1.25rem;" id="ghana-deep-cache-wrap">
-                    <span style="font-size:0.78rem; color:var(--text-muted);" id="ghana-cache-status"></span>
-                    <button class="btn btn-sm btn-secondary" id="ghana-deep-btn" onclick="triggerDeepCache()" style="margin-top:0.4rem;">
-                        ➕ Load More Pages (Deep Cache)
+                <div class="ghana-deep-cache" id="ghana-deep-cache-wrap">
+                    <span class="ghana-cache-status" id="ghana-cache-status"></span>
+                    <button class="btn btn-sm btn-secondary" id="ghana-deep-btn" onclick="triggerDeepCache()">
+                        ➕ Load more pages (deep cache)
                     </button>
                 </div>
             </div>
@@ -278,23 +301,29 @@
         <section class="tab-panel" id="panel-history" role="tabpanel">
             <div class="card">
                 <div class="history-header">
-                    <h2 class="card-title" style="margin-bottom:0"><span class="icon">📋</span> Download History <span id="history-count" class="muted-text"></span></h2>
+                    <div>
+                        <span class="section-kicker">RECENT ACTIVITY</span>
+                        <h2 class="card-title"><span class="icon">📋</span> Download history <span id="history-count" class="muted-text"></span></h2>
+                    </div>
                     <div class="history-actions">
-                        <button class="btn btn-sm btn-secondary" id="history-clear-btn" type="button">🗑️ Clear All</button>
+                        <button class="btn btn-sm btn-secondary" id="history-clear-btn" type="button">🗑️ Clear all</button>
                     </div>
                 </div>
-                <div style="margin-bottom:1rem;">
+                <div class="history-search-wrap">
+                    <span class="search-glyph" aria-hidden="true">⌕</span>
                     <input type="text" class="input-field" id="history-search"
-                           placeholder="Search history by title or artist..." autocomplete="off">
+                           placeholder="Search history by title or artist..." autocomplete="off" aria-label="Search history">
                 </div>
                 <div id="history-list">
-                    <div style="text-align:center; padding:2rem; color:var(--text-muted)">
-                        Switch to this tab to load your download history.
-                    </div>
+                    <div class="panel-empty">Switch to this tab to load your download history.</div>
                 </div>
             </div>
         </section>
 
+        <footer class="app-footer">
+            <span>YT Studio <span class="footer-dot">·</span> v{{ version }}</span>
+            <span>Streamlined media workspace</span>
+        </footer>
     </div>
 
     <audio id="preview-audio" preload="none"></audio>

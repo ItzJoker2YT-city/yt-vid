@@ -1707,37 +1707,39 @@ function renderGhanaMusic(songs) {
 
         return `
         <div class="ghana-song-card ${selected ? 'selected' : ''}" data-idx="${idx}" data-url="${escapeAttr(s.page_url)}">
-            <div class="ghana-thumb">
-                ${s.thumbnail ? `<img src="${escapeAttr(s.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
-            </div>
-            <div class="ghana-info">
-                <div class="ghana-artist">${s.artist ? escapeHtml(s.artist) : ''}</div>
-                <div class="ghana-title">${highlightGhanaText(s.title, fq)}</div>
-                <div class="ghana-meta">${escapeHtml(s.date)}</div>
-                <div class="ghana-actions">
-                    <label class="ghana-check">
-                        <input type="checkbox" ${selected ? 'checked' : ''}
-                               onchange="toggleGhanaSelect('${jsStr(s.page_url)}')">
-                        <span>Select</span>
-                    </label>
-                    ${hasMp3
-                        ? `<button class="btn btn-sm btn-primary" ${dlActive ? 'disabled' : ''} onclick="downloadGhanaSong('${jsStr(s.page_url)}','${jsStr(s.mp3_url)}',
-                            '${jsStr(s.title)}',
-                            '${jsStr(s.artist || '')}',
-                            '${jsStr(s.thumbnail)}',
-                            '${jsStr(s.mp3_url_fallback || '')}', this)">⬇️ Download</button>`
-                        : `<button class="btn btn-sm btn-primary" ${dlActive ? 'disabled' : ''} onclick="fetchGhanaMp3('${jsStr(s.page_url)}',
-                            '${jsStr(s.title)}',
-                            '${jsStr(s.artist || '')}',
-                            '${jsStr(s.thumbnail)}', this)">
-                            🔍 Find MP3
-                           </button>`
-                    }
-                    ${hasMp3 ? `<button class="btn btn-sm btn-secondary btn-icon" data-preview-url="${escapeAttr(s.mp3_url)}" title="Preview" aria-label="Preview song">▶</button>` : ''}
-                    <a class="btn btn-sm btn-secondary" href="${escapeAttr(s.page_url)}" target="_blank" rel="noopener noreferrer">↗ Source</a>
+            <div class="ghana-top">
+                <div class="ghana-thumb">
+                    ${s.thumbnail ? `<img src="${escapeAttr(s.thumbnail)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
                 </div>
-                <div class="ghana-progress-wrap"></div>
+                <div class="ghana-info">
+                    <div class="ghana-artist">${s.artist ? escapeHtml(s.artist) : ''}</div>
+                    <div class="ghana-title">${highlightGhanaText(s.title, fq)}</div>
+                    <div class="ghana-meta">${escapeHtml(s.date)}</div>
+                </div>
             </div>
+            <div class="ghana-actions">
+                <label class="ghana-check">
+                    <input type="checkbox" ${selected ? 'checked' : ''}
+                           onchange="toggleGhanaSelect('${jsStr(s.page_url)}')">
+                    <span>Select</span>
+                </label>
+                ${hasMp3
+                    ? `<button class="btn btn-sm btn-primary" ${dlActive ? 'disabled' : ''} onclick="downloadGhanaSong('${jsStr(s.page_url)}','${jsStr(s.mp3_url)}',
+                        '${jsStr(s.title)}',
+                        '${jsStr(s.artist || '')}',
+                        '${jsStr(s.thumbnail)}',
+                        '${jsStr(s.mp3_url_fallback || '')}', this)">⬇️ Download</button>`
+                    : `<button class="btn btn-sm btn-primary" ${dlActive ? 'disabled' : ''} onclick="fetchGhanaMp3('${jsStr(s.page_url)}',
+                        '${jsStr(s.title)}',
+                        '${jsStr(s.artist || '')}',
+                        '${jsStr(s.thumbnail)}', this)">
+                        🔍 Find MP3
+                       </button>`
+                }
+                ${hasMp3 ? `<button class="btn btn-sm btn-secondary btn-icon" data-preview-url="${escapeAttr(s.mp3_url)}" title="Preview" aria-label="Preview song">▶</button>` : ''}
+                <a class="btn btn-sm btn-secondary ghana-source-link" href="${escapeAttr(s.page_url)}" target="_blank" rel="noopener noreferrer" title="Open source page">↗ Source</a>
+            </div>
+            <div class="ghana-progress-wrap"></div>
         </div>`;
     }).join('');
 

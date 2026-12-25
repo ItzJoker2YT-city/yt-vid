@@ -1,6 +1,6 @@
 /* YT Studio service worker — app-shell cache for static files only.
    API calls and downloads always go to the network. */
-const CACHE = 'yt-studio-shell-v1';
+const CACHE = 'yt-studio-shell-v2';
 const SHELL = ['/', '/static/css/style.css', '/static/js/app.js', '/static/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
