@@ -107,7 +107,7 @@ def _parse_cookie_lines(path):
                     expires = int(float(parts[4]))
                 except ValueError:
                     pass
-                out[parts[5]] = (line, expires)
+                out[(parts[0].strip(), parts[2].strip() or "/", parts[5])] = (line, expires)
     except OSError:
         return {}
     return out
@@ -132,14 +132,14 @@ def _merge_cookie_jars(master_path, temp_path):
                 return
             now = time.time()
             changed = False
-            for name, (line, expires) in temp.items():
-                if name not in master:
+            for key, (line, expires) in temp.items():
+                if key not in master:
                     if expires and expires < now:
                         continue
-                    master[name] = (line, expires)
+                    master[key] = (line, expires)
                     changed = True
-                elif master[name][1] != expires:
-                    master[name] = (line, expires)
+                elif master[key][1] != expires:
+                    master[key] = (line, expires)
                     changed = True
             if not changed:
                 return
@@ -153,9 +153,16 @@ def _merge_cookie_jars(master_path, temp_path):
             tmp = f"{master_path}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join(lines) + "\n")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
             os.replace(tmp, master_path)
         except OSError:
-            pass
+            try:
+                os.remove(tmp)
+            except (OSError, UnboundLocalError):
+                pass
 
 
 @contextlib.contextmanager
@@ -212,7 +219,7 @@ def verify_youtube_auth():
     cookies_used = "cookiefile" in opts
     try:
         with _ytdl_session(opts) as ydl:
-            info = ydl.extract_info("https://www.youtube.com/watch?v=BaW_jenozKc", download=False)
+            info = ydl.extract_info("https://www.youtube.com/watch?v=jNQXAC9IVRw", download=False)
         if info and info.get("title"):
             result = {
                 "ok": True,
@@ -239,10 +246,14 @@ def verify_youtube_auth():
                        "and export fresh cookies.")
         elif "cookies" in low and ("expired" in low or "invalid" in low):
             msg = "YouTube rejected the cookies as expired or invalid. Export fresh cookies."
-        elif "video unavailable" in low or "private" in low:
+        elif any(s in low for s in (
+            "video unavailable", "video is unavailable", "private video",
+            "is private", "has been removed", "not available in your country",
+        )):
             ok = True
-            msg = ("Connected — YouTube reached the video, but the test video is "
-                   "unavailable right now.")
+            msg = ("yt-dlp reached YouTube and extracted the probe video without a "
+                   "sign-in check, though the probe itself is unavailable "
+                   f"({_friendly_error(e)}).")
         else:
             msg = _friendly_error(e)
         result = {"ok": ok, "message": msg, "video_title": "", "used_cookies": cookies_used}
@@ -1156,7 +1167,7 @@ def _friendly_error(exc):
         return "This video is DRM protected and cannot be downloaded."
     if "members-only" in msg or "members only" in msg:
         return "Members-only video — cannot download."
-    if "video unavailable" in msg or "this video is not available" in msg:
+    if "video unavailable" in msg or "video is unavailable" in msg or "this video is not available" in msg:
         return "Video unavailable — it may be private or deleted."
     if "copyright" in msg:
         return "Download blocked due to a copyright claim."

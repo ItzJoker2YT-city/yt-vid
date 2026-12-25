@@ -230,6 +230,13 @@ class EngineCookieTests(_TempCookieMixin, unittest.TestCase):
         names = {c["name"] for c in cookies}
         self.assertIn("LOGIN_INFO", names)
         self.assertIn("PREF", names)
+        # Rotated-cookie write-back must never relax the private mode.
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(master).st_mode), 0o600)
+
+    def test_friendly_error_for_unavailable_video_variants(self):
+        err = Exception("ERROR: [youtube] X: This video is unavailable")
+        self.assertEqual(engine._friendly_error(err), "Video unavailable — it may be private or deleted.")
 
 
 class AdminPanelTests(_TempCookieMixin, unittest.TestCase):

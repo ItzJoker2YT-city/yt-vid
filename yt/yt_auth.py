@@ -354,6 +354,7 @@ def save_cookies(raw, label="", source="paste"):
             f.write(payload)
         _chmod_private(tmp)
         os.replace(tmp, path)
+        _chmod_private(path)
 
         now = utc_now()
         state = _load_state()
