@@ -59,6 +59,9 @@
 
             <div class="header-right">
                 <span class="connection-pill" id="connection-status"><span class="connection-dot"></span> Checking connection</span>
+                <a class="connection-pill admin-pill" id="yt-admin-pill" href="/admin" title="Admin panel — connect the shared YouTube account">
+                    <span class="pill-glyph" aria-hidden="true">🔑</span><span class="pill-label">Admin</span>
+                </a>
             </div>
         </header>
 
@@ -77,9 +80,9 @@
                 </div>
                 <div class="intro-mark" aria-hidden="true"><span>↓</span></div>
             </div>
-            <div class="availability-note" role="status">
+            <div class="availability-note" role="status" id="availability-note">
                 <span class="availability-icon" aria-hidden="true">!</span>
-                <span><strong>YouTube access on this server is limited.</strong> YouTube may block downloads from this server's IP. Direct Ghana Music MP3 links can still work; a working outbound connection is needed for YouTube.</span>
+                <span><strong>YouTube access on this server is limited.</strong> YouTube may block downloads from this server's IP. Direct Ghana Music MP3 links can still work; an admin can connect a YouTube account in the <a href="/admin">Admin panel</a> so downloads pass the sign-in check.</span>
             </div>
             <div class="card composer-card">
                 <div class="section-heading">
@@ -322,7 +325,7 @@
 
         <footer class="app-footer">
             <span>YT Studio <span class="footer-dot">·</span> v{{ version }}</span>
-            <span>Streamlined media workspace</span>
+            <span>Streamlined media workspace <span class="footer-dot">·</span> <a href="/admin">Admin panel</a></span>
         </footer>
     </div>
 

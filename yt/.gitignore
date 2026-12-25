@@ -30,3 +30,8 @@ data/history.json
 data/halmblog_session.env
 data/ghana_music.db*
 
+# Connected YouTube account cookies (private — treat like a password)
+data/yt_cookies.txt*
+data/yt_auth_state.json*
+cookies.txt*
+

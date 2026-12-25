@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="theme-color" content="#000000">
+    <meta name="color-scheme" content="dark">
+    <title>Admin — YT Studio</title>
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap">
+    <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
+    <link rel="stylesheet" href="/static/css/admin.css?v={{ asset_version }}">
+</head>
+<body class="admin-page" data-authed="{{ '1' if admin_authed else '0' }}" data-locked="{{ '1' if admin_locked else '0' }}">
+    <div class="bg-scene" aria-hidden="true">
+        <span class="orb orb-1"></span>
+        <span class="orb orb-2"></span>
+        <span class="orb orb-3"></span>
+        <span class="bg-grid"></span>
+    </div>
+
+    <div class="toast-container" id="toast-container"></div>
+    <div id="modal-root"></div>
+
+    <div class="app-wrapper admin-wrapper">
+        <header class="topbar admin-topbar">
+            <div class="app-logo">
+                <div class="icon" aria-hidden="true">▶</div>
+                <div class="logo-text">
+                    <h1>YT Studio<span class="logo-dot">.</span> <span class="admin-badge">Admin</span></h1>
+                    <p class="header-caption">Shared YouTube account &amp; site controls</p>
+                </div>
+            </div>
+            <div class="header-right">
+                <a class="btn btn-sm btn-secondary" href="/">← Back to Studio</a>
+                {% if admin_authed and not admin_locked %}
+                <button class="btn btn-sm btn-secondary" id="admin-logout-btn" type="button">Log out</button>
+                {% endif %}
+            </div>
+        </header>
+
+        {% if admin_locked %}
+        <!-- ═══ Locked: no ADMIN_PASSWORD configured ═══ -->
+        <section class="card admin-locked-card">
+            <div class="admin-lock-icon" aria-hidden="true">🔒</div>
+            <h2 class="card-title">Admin panel is locked</h2>
+            <p class="admin-lead">
+                To turn it on, set an <code>ADMIN_PASSWORD</code> environment variable on the server
+                (e.g. in the supervisor config or <code>.env</code>), then restart the app.
+            </p>
+            <p class="admin-muted">
+                If <code>SITE_PASSWORD</code> is set instead, the admin panel uses that password.
+            </p>
+        </section>
+
+        {% elif not admin_authed %}
+        <!-- ═══ Login ═══ -->
+        <section class="card admin-login-card">
+            <div class="admin-lock-icon" aria-hidden="true">🔐</div>
+            <h2 class="card-title">Admin login</h2>
+            <p class="admin-lead">Enter the admin password to manage the shared YouTube account used for downloads.</p>
+            <form id="admin-login-form" autocomplete="off">
+                <div class="input-group">
+                    <label for="admin-password">Admin password</label>
+                    <input type="password" class="input-field" id="admin-password" name="password"
+                           placeholder="••••••••••••" autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="btn btn-primary btn-full" id="admin-login-btn">Unlock admin panel</button>
+            </form>
+        </section>
+
+        {% else %}
+        <!-- ═══ Panel ═══ -->
+        <section class="card admin-status-card" id="yt-status-card">
+            <div class="section-heading">
+                <div>
+                    <span class="section-kicker">SHARED YOUTUBE ACCESS</span>
+                    <h2 class="card-title">YouTube account</h2>
+                </div>
+                <div class="admin-status-actions">
+                    <button class="btn btn-sm btn-secondary" id="yt-verify-btn" type="button">✓ Verify connection</button>
+                    <button class="btn btn-sm btn-danger" id="yt-disconnect-btn" type="button">Disconnect</button>
+                </div>
+            </div>
+
+            <div class="yt-status-row" id="yt-status-row" aria-live="polite">
+                <span class="yt-dot" id="yt-dot"></span>
+                <div class="yt-status-copy">
+                    <div class="yt-status-title" id="yt-status-title">Checking connection…</div>
+                    <div class="yt-status-sub" id="yt-status-sub"></div>
+                </div>
+            </div>
+
+            <div class="yt-verify-box" id="yt-verify-box" hidden></div>
+            <div class="yt-events" id="yt-events" hidden></div>
+        </section>
+
+        <section class="card admin-connect-card">
+            <div class="section-heading">
+                <div>
+                    <span class="section-kicker">SET IT UP ONCE</span>
+                    <h2 class="card-title">Connect the alt account</h2>
+                </div>
+            </div>
+
+            <p class="admin-lead">
+                One YouTube account is connected here and used for <strong>every visitor's</strong> YouTube
+                download, playlist, search and metadata check. Halmblog Ghana Music never needs it.
+            </p>
+
+            <ol class="admin-steps">
+                <li>
+                    <div class="step-num">1</div>
+                    <div>
+                        <strong>Sign in with the alt account.</strong>
+                        Open <a href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">youtube.com</a>
+                        in a private/incognito window and sign in with the throwaway (alt) Google account you
+                        want YT Studio to use. Don't use your main account — accounts can get limited.
+                    </div>
+                </li>
+                <li>
+                    <div class="step-num">2</div>
+                    <div>
+                        <strong>Install a cookie export extension.</strong>
+                        <div class="ext-links">
+                            <a class="btn btn-sm btn-secondary" href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY · Chrome</a>
+                            <a class="btn btn-sm btn-secondary" href="https://addons.mozilla.org/firefox/addon/get-cookies-txt-locally/" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY · Firefox</a>
+                            <a class="btn btn-sm btn-secondary" href="https://chromewebstore.google.com/detail/cookie-editor/hlkenndednhfkekhgcdicdfddnkalmdm" target="_blank" rel="noopener noreferrer">Cookie-Editor · Chrome</a>
+                        </div>
+                    </div>
+                </li>
+                <li>
+                    <div class="step-num">3</div>
+                    <div>
+                        <strong>Export the YouTube cookies.</strong>
+                        While on youtube.com, open the extension and export <code>cookies.txt</code>
+                        (Netscape format) or JSON. Only <code>youtube.com</code> cookies are kept —
+                        everything else is discarded.
+                    </div>
+                </li>
+                <li>
+                    <div class="step-num">4</div>
+                    <div>
+                        <strong>Paste or drop the export here.</strong>
+                        Cookies are saved to a private server-side file (chmod 600), never shown back to
+                        the browser, and never sent anywhere except YouTube.
+                    </div>
+                </li>
+            </ol>
+
+            <form id="yt-cookie-form" autocomplete="off">
+                <div class="input-group">
+                    <div class="label-line">
+                        <label for="yt-cookie-input">Exported cookies (cookies.txt · JSON · Cookie header)</label>
+                        <button type="button" class="text-button" id="yt-clear-btn">Clear</button>
+                    </div>
+                    <textarea class="input-field admin-cookie-input" id="yt-cookie-input" spellcheck="false"
+                              placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	…	__Secure-1PSID	…&#10;&#10;…or paste a JSON cookie export / Cookie header here…"></textarea>
+                </div>
+
+                <div class="admin-upload-row">
+                    <label class="admin-dropzone" id="yt-dropzone" for="yt-cookie-file">
+                        <input type="file" id="yt-cookie-file" accept=".txt,.json,text/plain,application/json" hidden>
+                        <span class="admin-dropzone-icon" aria-hidden="true">⬆</span>
+                        <span class="admin-dropzone-text">
+                            <strong>Drop a cookies.txt or JSON file</strong>
+                            <span>or click to choose — it fills the box above</span>
+                        </span>
+                    </label>
+                    <div class="input-group admin-label-field">
+                        <label for="yt-cookie-label">Account label <span class="admin-optional">optional</span></label>
+                        <input type="text" class="input-field" id="yt-cookie-label" maxlength="60"
+                               placeholder="e.g. yt-alt-1 (only shown in the admin panel)">
+                    </div>
+                </div>
+
+                <div class="composer-actions">
+                    <span>After saving, the connection is verified live with YouTube automatically.</span>
+                    <button type="submit" class="btn btn-primary" id="yt-save-btn">Save cookies &amp; connect</button>
+                </div>
+            </form>
+        </section>
+
+        <section class="card admin-how-card">
+            <h2 class="card-title"><span class="icon" aria-hidden="true">ℹ</span> How the connected account is used</h2>
+            <ul class="admin-how-list">
+                <li><strong>Every visitor's YouTube download</strong> (audio and video, single links and playlists) uses this cookie jar through yt-dlp.</li>
+                <li><strong>YouTube search, URL probing and playlist detection</strong> use it too, so the Discover tab works once an account is connected.</li>
+                <li><strong>Cookies rotated by YouTube</strong> during a download are merged back into the stored jar automatically.</li>
+                <li><strong>Disconnecting</strong> deletes the cookie file immediately; downloads fall back to anonymous requests.</li>
+            </ul>
+        </section>
+        {% endif %}
+
+        <footer class="app-footer">
+            <span>YT Studio <span class="footer-dot">·</span> Admin <span class="footer-dot">·</span> v{{ version }}</span>
+            <a href="/">Open YT Studio →</a>
+        </footer>
+    </div>
+
+    <script src="/static/js/admin.js?v={{ asset_version }}"></script>
+</body>
+</html>

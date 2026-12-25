@@ -296,19 +296,25 @@ couple of flaky free proxies won't take the app down. The proxy applies to every
 yt-dlp call (search, probe, album scan, download). Leave it empty to connect
 directly.
 
-### Option 2 — Cookies (works until the session gets invalidated)
+### Option 2 — Cookies via the Admin panel (shared alt account)
 
-1. Export your YouTube cookies in **Netscape format** (browser extension such as
-   "Get cookies.txt LOCALLY"). **Use a throwaway account** — downloads may risk
-   the account.
-2. Save the file as `cookies.txt` in the app folder (`yt/cookies.txt`), or set
-   the `YTDLP_COOKIES_FILE` env var to its path.
-3. Restart the app: `sudo systemctl restart yt-mp3`.
+1. Open **`/admin`** on the site (linked from the Studio header / footer) and log in
+   with `ADMIN_PASSWORD`.
+2. Follow the 4 steps on the page: sign in to youtube.com in a private window
+   with a **throwaway (alt) YouTube account**, install a cookie-export extension
+   ("Get cookies.txt LOCALLY" or Cookie-Editor), export the cookies for
+   youtube.com, and paste or drop the `cookies.txt` / JSON export into the panel.
+3. Click **Save cookies & connect**. The page verifies the connection live with
+   YouTube and shows the result.
 
-The app picks the file up automatically on the next download — no code changes.
-When the file is absent, downloads still run anonymously.
+That one connected account is used for **every visitor's** YouTube download,
+playlist, search, URL probe and metadata check. The jar is stored server-side in
+`data/yt_cookies.txt` (chmod 600, gitignored), cookies rotated by YouTube during
+downloads are merged back automatically, and **Disconnect** deletes it immediately
+— no restart needed. Without a connected account, the engine falls back to
+`YTDLP_COOKIES_FILE` (`yt/cookies.txt`) if present, then anonymous requests.
 
-> Note: the datacenter-IP bot block cannot be beaten from the server's own IP —
+> Note: the datacenter-IP bot block cannot be beaten from the server's own IP forever —
 > cookies and PO tokens only work until Google re-flags the account. Only the
 > proxy (or moving the app to a residential connection) makes this permanent.
 
@@ -366,5 +372,14 @@ If `DATABASE_URL` is not set, the app falls back to local SQLite/JSON files.
 | `DOWNLOADS_PER_HOUR` | `30` | Downloads per visitor per hour |
 | `SEARCHES_PER_10_MIN` | `40` | Searches per visitor per 10 minutes |
 | `SITE_PASSWORD` | _(empty)_ | Set it to require a password for the whole site |
+| `ADMIN_PASSWORD` | _(falls back to `SITE_PASSWORD`)_ | Password for the `/admin` panel (shared YouTube account). Empty = panel locked |
+| `APP_SECRET_KEY` | _(random per boot)_ | Signs the admin session cookie; set a long random string so logins survive restarts |
+| `SESSION_COOKIE_SECURE` | _(off)_ | Set to `1` when the admin panel is only served over HTTPS |
+
+Admin panel API (all require an admin session, never exposed publicly):
+`POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/youtube`,
+`POST /api/admin/youtube/cookies`, `POST /api/admin/youtube/verify`,
+`POST /api/admin/youtube/disconnect`. `GET /api/youtube-status` is a public,
+non-sensitive summary (connected / signed-in / last verification ok).
 
 Each visitor (by IP) gets their own download queue and history. IPs are stored only as a salted hash.

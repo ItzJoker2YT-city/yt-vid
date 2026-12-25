@@ -28,7 +28,16 @@ SEARCHES_PER_10_MIN = int(os.environ.get("SEARCHES_PER_10_MIN", "40"))  # per vi
 # Optional: set SITE_PASSWORD to require a password (any username) for the site.
 SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
 # Extra endpoints that stay reachable without the site password.
-SITE_OPEN_PATHS = ("/api/settings", "/api/health", "/static/", "/manifest.webmanifest", "/sw.js")
+# (/admin and /api/admin/* have their own ADMIN_PASSWORD login.)
+SITE_OPEN_PATHS = ("/api/settings", "/api/health", "/static/", "/manifest.webmanifest", "/sw.js",
+                   "/api/youtube-status", "/admin", "/api/admin/")
+# Admin panel password (protects /admin, where the shared YouTube account is
+# connected). Falls back to SITE_PASSWORD when unset; if neither is set the
+# admin panel stays locked. NEVER ship a default password.
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "") or SITE_PASSWORD
+# Session cookies: set SESSION_COOKIE_SECURE=1 when served over HTTPS only.
+SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "").lower() in ("true", "1", "yes")
+APP_SECRET_KEY = os.environ.get("APP_SECRET_KEY", "")
 
 # ─── Database file for download history ──────────────────────────────────────
 HISTORY_DB = os.path.join(BASE_DIR, "data", "history.json")  # legacy / local fallback only
@@ -75,6 +84,20 @@ YTDLP_BASE_OPTS = {
 YTDLP_COOKIES_FILE = os.environ.get(
     "YTDLP_COOKIES_FILE",
     os.path.join(BASE_DIR, "cookies.txt"),
+)
+
+# ─── YouTube account connection (Admin panel → shared alt account) ──────────
+# The password-protected /admin page stores cookies exported from one signed-in
+# YouTube (alt) account here. When present, this jar takes priority over
+# cookies.txt and is used for every YouTube download / search / probe for all
+# visitors. Keep it private: gitignored and chmod 600.
+YT_AUTH_COOKIE_FILE = os.environ.get(
+    "YT_AUTH_COOKIE_FILE",
+    os.path.join(BASE_DIR, "data", "yt_cookies.txt"),
+)
+YT_AUTH_STATE_FILE = os.environ.get(
+    "YT_AUTH_STATE_FILE",
+    os.path.join(BASE_DIR, "data", "yt_auth_state.json"),
 )
 
 # ─── JavaScript runtime for PO-token providers ──────────────────────────────

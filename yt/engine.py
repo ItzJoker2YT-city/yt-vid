@@ -5,10 +5,13 @@ Handles all YouTube downloading, conversion, and metadata operations using yt-dl
 import os
 import re
 import json
+import time
 import uuid
 import shutil
 import logging
+import tempfile
 import threading
+import contextlib
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -20,6 +23,7 @@ from mutagen.id3 import ID3, TIT2, TPE1, TALB, APIC
 
 import config
 import cache_db
+import yt_auth
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +68,197 @@ else:
     logger.info("ffmpeg found on system PATH")
 
 
+# ─── YouTube cookie jar management ───────────────────────────────────────────
+# yt-dlp rewrites its cookiefile in place and MozillaCookieJar is not thread
+# safe. Every yt-dlp operation therefore gets a private temp copy of the
+# cookie jar; cookies rotated by a finished session are merged back into the
+# master file under a lock.
+
+def _resolve_cookie_file():
+    """Cookie file to use: connected account jar first, then YTDLP_COOKIES_FILE."""
+    try:
+        if os.path.isfile(yt_auth.cookie_file_path()):
+            return yt_auth.cookie_file_path()
+    except Exception:
+        pass
+    configured = getattr(config, "YTDLP_COOKIES_FILE", "") or ""
+    if configured and os.path.isfile(configured):
+        return configured
+    return None
+
+
+def _parse_cookie_lines(path):
+    """name -> (cookie_line, expires_epoch) for every cookie in a jar file."""
+    out = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = raw.rstrip("\r\n")
+                if not line.strip():
+                    continue
+                body = line[len("#HttpOnly_"):] if line.startswith("#HttpOnly_") else line
+                if body.lstrip().startswith("#"):
+                    continue
+                parts = body.split("\t")
+                if len(parts) < 7:
+                    continue
+                expires = 0
+                try:
+                    expires = int(float(parts[4]))
+                except ValueError:
+                    pass
+                out[parts[5]] = (line, expires)
+    except OSError:
+        return {}
+    return out
+
+
+_COOKIE_MERGE_LOCK = threading.Lock()
+
+
+def _merge_cookie_jars(master_path, temp_path):
+    """Merge cookies yt-dlp refreshed in a temp jar back into the master jar.
+
+    Only cookies that are new or whose expiry changed are taken over; temp-only
+    cookies that are already expired are ignored (e.g. probe downloads).
+    """
+    temp = _parse_cookie_lines(temp_path)
+    if not temp:
+        return
+    with _COOKIE_MERGE_LOCK:
+        try:
+            master = _parse_cookie_lines(master_path)
+            if not master:
+                return
+            now = time.time()
+            changed = False
+            for name, (line, expires) in temp.items():
+                if name not in master:
+                    if expires and expires < now:
+                        continue
+                    master[name] = (line, expires)
+                    changed = True
+                elif master[name][1] != expires:
+                    master[name] = (line, expires)
+                    changed = True
+            if not changed:
+                return
+            lines = [
+                "# Netscape HTTP Cookie File",
+                "# Managed by YT Studio (cookies refreshed automatically by yt-dlp).",
+                "",
+            ]
+            for line, _exp in sorted(master.values(), key=lambda v: v[0]):
+                lines.append(line)
+            tmp = f"{master_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(tmp, master_path)
+        except OSError:
+            pass
+
+
+@contextlib.contextmanager
+def _ytdl_session(opts):
+    """YoutubeDL context manager with a private, write-back copy of the cookie jar."""
+    master = opts.pop("cookiefile", None)
+    temp_path = None
+    if master:
+        try:
+            fd, temp_path = tempfile.mkstemp(prefix="ytcookies-", suffix=".txt")
+            os.close(fd)
+            shutil.copyfile(master, temp_path)
+            opts["cookiefile"] = temp_path
+        except OSError:
+            temp_path = None
+            opts["cookiefile"] = master
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            yield ydl
+    finally:
+        # Restore the caller's dict so the same opts can be reused for
+        # another session (e.g. opts_flat in search_youtube).
+        if master:
+            opts["cookiefile"] = master
+        else:
+            opts.pop("cookiefile", None)
+        if temp_path:
+            try:
+                _merge_cookie_jars(master, temp_path)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.remove(temp_path)
+
+
+def verify_youtube_auth():
+    """Make a real yt-dlp request to YouTube and report whether it works.
+
+    Used by the Admin panel's "Verify" button and right after cookies are
+    saved, so the admin immediately sees whether the connected account passes
+    YouTube's bot check.
+    """
+    from yt_dlp.utils import DownloadError, ExtractorError
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "ignoreerrors": False,
+        "extract_flat": True,
+        "skip_download": True,
+        "socket_timeout": 20,
+        "noplaylist": True,
+    }
+    _apply_youtube_auth(opts, proxy=None)
+    cookies_used = "cookiefile" in opts
+    try:
+        with _ytdl_session(opts) as ydl:
+            info = ydl.extract_info("https://www.youtube.com/watch?v=BaW_jenozKc", download=False)
+        if info and info.get("title"):
+            result = {
+                "ok": True,
+                "message": "YouTube accepted the request — downloads can pass the sign-in check.",
+                "video_title": str(info.get("title") or "")[:120],
+                "used_cookies": cookies_used,
+            }
+        else:
+            result = {
+                "ok": False,
+                "message": "YouTube returned no video information. Try again in a moment.",
+                "used_cookies": cookies_used,
+            }
+    except (DownloadError, ExtractorError) as e:
+        low = str(e).lower()
+        ok = False
+        if "sign in to confirm" in low or "not a bot" in low:
+            if not cookies_used:
+                msg = ("YouTube still asks for a sign-in — no account is connected, "
+                       "so requests are anonymous.")
+            else:
+                msg = ("YouTube still asks for a sign-in. The cookies may be stale or "
+                       "exported from a browser that was not signed in — sign in again "
+                       "and export fresh cookies.")
+        elif "cookies" in low and ("expired" in low or "invalid" in low):
+            msg = "YouTube rejected the cookies as expired or invalid. Export fresh cookies."
+        elif "video unavailable" in low or "private" in low:
+            ok = True
+            msg = ("Connected — YouTube reached the video, but the test video is "
+                   "unavailable right now.")
+        else:
+            msg = _friendly_error(e)
+        result = {"ok": ok, "message": msg, "video_title": "", "used_cookies": cookies_used}
+    except Exception as e:  # network errors, timeouts, etc.
+        result = {"ok": False, "message": _friendly_error(e), "used_cookies": cookies_used}
+    return _record_and_return(result)
+
+
+def _record_and_return(result):
+    try:
+        yt_auth.record_verification(result)
+    except Exception:
+        pass
+    return result
+
+
 def _apply_youtube_auth(opts, proxy=None):
     """Inject YouTube cookies / PO-token runtime / proxy into yt-dlp opts.
 
@@ -75,10 +270,10 @@ def _apply_youtube_auth(opts, proxy=None):
       them used from a flagged IP.
     All are optional; the app still works anonymously without them.
     """
-    cookies_file = config.YTDLP_COOKIES_FILE
-    if cookies_file and os.path.isfile(cookies_file):
+    cookies_file = _resolve_cookie_file()
+    if cookies_file:
         opts["cookiefile"] = cookies_file
-        logger.info("YouTube downloads using cookies file: %s", cookies_file)
+        logger.debug("YouTube downloads using cookies file: %s", cookies_file)
 
     js_runtime = config.YTDLP_JS_RUNTIME
     if js_runtime and os.path.isfile(js_runtime):
@@ -542,7 +737,7 @@ def _run_download_once(task, proxy=None):
         else:
             opts.pop("proxy", None)
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _ytdl_session(opts) as ydl:
             # One extraction performs the download and returns the metadata.
             # A separate probe doubled YouTube requests and could be blocked
             # before the actual download even started.
@@ -652,7 +847,7 @@ def _run_playlist(url, output_dir, quality, parent_cancel, parent_pause, dl_type
 
     tasks = []
     try:
-        with yt_dlp.YoutubeDL(probe_opts) as ydl:
+        with _ytdl_session(probe_opts) as ydl:
             info = ydl.extract_info(url, download=False)
             if info is None:
                 return tasks
@@ -751,7 +946,7 @@ def probe_url(url):
     _apply_youtube_auth(opts)
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _ytdl_session(opts) as ydl:
             info = ydl.extract_info(url, download=False)
             if not info:
                 return {"error": "Could not retrieve info"}
@@ -944,10 +1139,18 @@ def _friendly_error(exc):
     if "cancelled" in msg or "canceled" in msg:
         return "Cancelled by user."
     if "sign in to confirm you're not a bot" in msg or "not a bot" in msg:
+        try:
+            connected = bool(yt_auth.status().get("connected"))
+        except Exception:
+            connected = False
+        if connected:
+            return (
+                "YouTube still flags this server as a bot. The connected account's "
+                "cookies may be stale — an admin can reconnect it in the Admin panel."
+            )
         return (
-            "YouTube is blocking this server's IP as a bot. Downloads need a "
-            "logged-in cookies file (see README: place cookies.txt in the project "
-            "folder)."
+            "YouTube is blocking this server's IP as a bot. An admin needs to connect "
+            "a YouTube account in the Admin panel (YouTube account page)."
         )
     if "drm" in msg:
         return "This video is DRM protected and cannot be downloaded."
@@ -1005,7 +1208,7 @@ def search_youtube(query, max_results=10):
     search_query = f"ytsearch{max_results}:{query}"
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _ytdl_session(opts) as ydl:
             result = ydl.extract_info(search_query, download=False)
             if not result:
                 return []
@@ -1192,7 +1395,7 @@ def search_artist_albums(artist, max_results=6):
     # ── Step 1: Find the artist's YouTube channel ──────────────────────────
     channel_url = None
     try:
-        with yt_dlp.YoutubeDL(opts_flat) as ydl:
+        with _ytdl_session(opts_flat) as ydl:
             channel_url = _find_artist_channel(artist, ydl)
     except Exception as e:
         logger.warning("Channel find failed for '%s': %s", artist, e)
@@ -1202,7 +1405,7 @@ def search_artist_albums(artist, max_results=6):
         playlists_url = channel_url.rstrip("/") + "/playlists"
         logger.info("Fetching channel playlists: %s", playlists_url)
         try:
-            with yt_dlp.YoutubeDL({**opts_flat, "extract_flat": "in_playlist"}) as ydl:
+            with _ytdl_session({**opts_flat, "extract_flat": "in_playlist"}) as ydl:
                 info = ydl.extract_info(playlists_url, download=False)
                 if info:
                     for entry in (info.get("entries") or []):
@@ -1228,7 +1431,7 @@ def search_artist_albums(artist, max_results=6):
             f"{artist} EP official",
         ]
         try:
-            with yt_dlp.YoutubeDL(opts_flat) as ydl:
+            with _ytdl_session(opts_flat) as ydl:
                 for query in fallback_queries:
                     if len(results) >= max_results:
                         break

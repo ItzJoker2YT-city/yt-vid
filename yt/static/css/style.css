@@ -100,6 +100,8 @@ body {
 
 img { max-width: 100%; }
 
+a { color: inherit; }
+
 button, input, select, textarea { font: inherit; color: inherit; }
 
 ::selection { background: rgba(255, 255, 255, 0.26); color: #fff; }
@@ -107,6 +109,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent-light); outline-offset: 2px; }
 
 .hidden { display: none !important; }
+
+[hidden] { display: none !important; }
 
 /* ─── Ambient Scene ───────────────────────────────────────────────────── */
 .bg-scene {
@@ -313,6 +317,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .connection-pill.online .connection-dot { background: var(--success); box-shadow: 0 0 0 4px rgba(63, 224, 165, 0.16); }
 .connection-pill.offline .connection-dot { background: var(--danger); box-shadow: 0 0 0 4px rgba(255, 107, 129, 0.16); }
 
+a.admin-pill {
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s, color 0.2s;
+}
+a.admin-pill:hover {
+    border-color: var(--glass-border-strong);
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text-primary);
+}
+.admin-pill .pill-glyph { font-size: 12px; line-height: 1; }
+
 /* ─── Navigation tabs (segmented control inside the rail) ─────────────── */
 .nav-tabs {
     display: flex;
@@ -377,6 +393,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 
 .footer-dot { opacity: 0.5; }
+
+.app-footer a {
+    color: var(--text-secondary);
+    font-weight: 600;
+    text-decoration: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+    transition: color 0.2s, border-color 0.2s;
+}
+.app-footer a:hover { color: #fff; border-color: rgba(255, 255, 255, 0.6); }
 
 /* ─── Tab Panels ──────────────────────────────────────────────────────── */
 .tab-panel {
@@ -881,6 +906,14 @@ select.input-field {
 }
 
 .availability-note strong { color: #fff3da; }
+
+.availability-note a {
+    color: #fff3da;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+.availability-note a:hover { color: #fff; }
 
 .availability-icon {
     flex: none;
@@ -2312,6 +2345,8 @@ mark.hl {
     .app-logo .icon { width: 36px; height: 36px; border-radius: 12px; font-size: 14px; }
     .app-logo h1 { font-size: 17px; }
     .connection-pill { padding: 6px 10px; font-size: 11px; }
+    .admin-pill { padding: 6px 9px; }
+    .admin-pill .pill-label { display: none; }
     .nav-tab { font-size: 12.5px; gap: 5px; }
     .download-intro { padding: 20px 18px; margin-bottom: 12px; }
     .download-intro h2 { font-size: 30px; margin: 8px 0 8px; }

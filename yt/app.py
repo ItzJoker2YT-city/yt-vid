@@ -19,12 +19,18 @@ from logging.handlers import RotatingFileHandler
 
 import hashlib
 import hmac
+from datetime import timedelta
 from collections import defaultdict, deque
 
-from flask import Flask, render_template, request, jsonify, send_file, send_from_directory, Response, g
+from flask import (
+    Flask, render_template, request, jsonify, send_file, send_from_directory,
+    Response, g, session,
+)
+from werkzeug.exceptions import RequestEntityTooLarge
 
 import config
 import engine
+import yt_auth
 from halmblog import (
     get_ghana_songs_cached, search_cached_songs, get_cached_songs,
     get_total_pages, get_total_songs,
@@ -34,8 +40,15 @@ from halmblog import (
 # ─── App Setup ────────────────────────────────────────────────────────────────
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
-app.secret_key = os.environ.get("APP_SECRET_KEY") or os.urandom(24)
+app.secret_key = config.APP_SECRET_KEY or os.urandom(24)
 app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1 MB JSON bodies
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=bool(getattr(config, "SESSION_COOKIE_SECURE", False)),
+    SESSION_COOKIE_NAME="ytstudio_admin",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=14),
+)
 _START_TIME = time.time()
 
 # ─── Speed: gzip/brotli for pages + JSON, long cache for static files ───────
@@ -54,7 +67,8 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 60 * 60 * 24 * 30  # 30 days (URLs are
 def _asset_version():
     """Changes whenever app.js or style.css changes, so browsers re-download."""
     h = hashlib.sha1()
-    for rel in ("static/js/app.js", "static/css/style.css"):
+    for rel in ("static/js/app.js", "static/css/style.css",
+                "static/js/admin.js", "static/css/admin.css"):
         try:
             with open(os.path.join(config.BASE_DIR, rel), "rb") as f:
                 h.update(f.read())
@@ -138,6 +152,11 @@ def _json_http_error(e):
         413: "Request too large", 429: "Too many requests",
     }
     return jsonify({"error": messages.get(code, "Request failed")}), code
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def _too_large(e):
+    return jsonify({"error": "Request too large (max 1 MB)."}), 413
 
 
 @app.errorhandler(500)
@@ -427,6 +446,136 @@ else:
     app.logger.info("Background jobs disabled (DISABLE_BACKGROUND_JOBS=1)")
 
 
+# ─── Admin panel: shared YouTube account connection ──────────────────────────
+_ADMIN_FAILS = defaultdict(deque)
+_ADMIN_FAILS_LOCK = threading.Lock()
+_ADMIN_MAX_FAILS = 8
+_ADMIN_FAIL_WINDOW = 15 * 60
+
+
+def _admin_password():
+    return getattr(config, "ADMIN_PASSWORD", "") or ""
+
+
+def _is_admin():
+    return bool(session.get("is_admin"))
+
+
+def _admin_api_guard():
+    """Return a JSON error response when the admin API is locked or not authed."""
+    if not _admin_password():
+        return jsonify({"error": "Admin panel is locked — set ADMIN_PASSWORD on the server."}), 403
+    if not _is_admin():
+        return jsonify({"error": "Admin login required."}), 401
+    return None
+
+
+@app.route("/admin")
+def admin_page():
+    """Admin panel — connect the shared YouTube account used by all downloads."""
+    return render_template(
+        "admin.html",
+        admin_authed=_is_admin(),
+        admin_locked=not _admin_password(),
+        asset_version=ASSET_VERSION,
+        version=config.VERSION,
+    )
+
+
+@app.route("/api/admin/login", methods=["POST"])
+def api_admin_login():
+    password = _admin_password()
+    if not password:
+        return jsonify({"error": "Admin panel is locked — set ADMIN_PASSWORD on the server."}), 403
+    ip = _client_ip()
+    now = time.time()
+    with _ADMIN_FAILS_LOCK:
+        fails = _ADMIN_FAILS[ip]
+        while fails and now - fails[0] > _ADMIN_FAIL_WINDOW:
+            fails.popleft()
+        if len(fails) >= _ADMIN_MAX_FAILS:
+            return jsonify({"error": "Too many failed attempts. Try again in 15 minutes."}), 429
+    data = request.get_json(silent=True) or {}
+    given = str(data.get("password") or "")
+    if not hmac.compare_digest(given.encode("utf-8"), password.encode("utf-8")):
+        with _ADMIN_FAILS_LOCK:
+            _ADMIN_FAILS[ip].append(now)
+        return jsonify({"error": "Incorrect admin password."}), 401
+    with _ADMIN_FAILS_LOCK:
+        _ADMIN_FAILS.pop(ip, None)
+    session.clear()
+    session["is_admin"] = True
+    session.permanent = True
+    app.logger.info("Admin login succeeded from %s", ip)
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/logout", methods=["POST"])
+def api_admin_logout():
+    session.clear()
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/youtube", methods=["GET"])
+def api_admin_youtube_status():
+    blocked = _admin_api_guard()
+    if blocked:
+        return blocked
+    return jsonify(yt_auth.status())
+
+
+@app.route("/api/admin/youtube/cookies", methods=["POST"])
+def api_admin_youtube_save():
+    """Store cookies exported from a signed-in YouTube session (paste or upload)."""
+    blocked = _admin_api_guard()
+    if blocked:
+        return blocked
+    data = request.get_json(silent=True) or {}
+    raw = data.get("cookies")
+    label = _clean_text(data.get("label", ""), 60) if isinstance(data, dict) else ""
+    source = "paste"
+    if not isinstance(raw, str) or not raw.strip():
+        upload = request.files.get("cookies_file")
+        if upload is not None:
+            raw = upload.read(yt_auth.MAX_RAW_BYTES + 1).decode("utf-8", errors="replace")
+            source = "upload"
+    if not isinstance(raw, str) or not raw.strip():
+        return jsonify({"error": "Paste exported cookies or upload a cookies.txt / JSON export."}), 400
+    if len(raw.encode("utf-8", errors="ignore")) > yt_auth.MAX_RAW_BYTES:
+        return jsonify({"error": "Cookies are too large (max 512 KB). Export only youtube.com cookies."}), 413
+    try:
+        status = yt_auth.save_cookies(raw, label=label, source=source)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(status)
+
+
+@app.route("/api/admin/youtube/verify", methods=["POST"])
+def api_admin_youtube_verify():
+    """Run a real yt-dlp request against YouTube with the stored cookies."""
+    blocked = _admin_api_guard()
+    if blocked:
+        return blocked
+    if not yt_auth.status().get("connected"):
+        return jsonify({"ok": False, "message": "No YouTube account connected yet."}), 400
+    return jsonify(engine.verify_youtube_auth())
+
+
+@app.route("/api/admin/youtube/disconnect", methods=["POST"])
+def api_admin_youtube_disconnect():
+    blocked = _admin_api_guard()
+    if blocked:
+        return blocked
+    status = yt_auth.clear()
+    status["events"] = [{"at": yt_auth.utc_now(), "kind": "disconnected",
+                         "message": "Disconnected from the Admin panel"}]
+    return jsonify(status)
+
+
+@app.route("/api/youtube-status")
+def api_youtube_status():
+    """Public, non-sensitive status: is a shared YouTube account connected?"""
+    return jsonify(yt_auth.public_status())
 
 
 # ─── Page Routes ──────────────────────────────────────────────────────────────
@@ -474,6 +623,7 @@ def api_health():
         "cache_age_seconds": cache_age,
         "disk_free_bytes": disk_free,
         "background_jobs": not config.DISABLE_BACKGROUND_JOBS,
+        "youtube_connected": yt_auth.status().get("connected", False),
     })
 
 
