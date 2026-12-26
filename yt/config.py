@@ -28,9 +28,11 @@ SEARCHES_PER_10_MIN = int(os.environ.get("SEARCHES_PER_10_MIN", "40"))  # per vi
 # Optional: set SITE_PASSWORD to require a password (any username) for the site.
 SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
 # Extra endpoints that stay reachable without the site password.
-# (/admin and /api/admin/* have their own ADMIN_PASSWORD login.)
+# (/admin and /api/admin/* have their own ADMIN_PASSWORD login; /api/v1 is the
+# public API authenticated by API keys; /api/_internal/* is loopback-only and
+# requires the API_INTERNAL_TOKEN header.)
 SITE_OPEN_PATHS = ("/api/settings", "/api/health", "/static/", "/manifest.webmanifest", "/sw.js",
-                   "/api/youtube-status", "/admin", "/api/admin/")
+                   "/api/youtube-status", "/admin", "/api/admin/", "/api/v1", "/api/_internal/")
 # Admin panel password (protects /admin, where the shared YouTube account is
 # connected). Falls back to SITE_PASSWORD when unset; if neither is set the
 # admin panel stays locked. NEVER ship a default password.
@@ -124,8 +126,23 @@ HALMBLOG_ENV_FILE = os.environ.get(
     "HALMBLOG_ENV_FILE", os.path.join(BASE_DIR, "data", "halmblog_session.env")
 )
 
+# ─── Admin panel data (runtime files, all gitignored + chmod 600) ───────────
+_DEFAULT_DATA = os.path.join(BASE_DIR, "data")
+SITE_SETTINGS_FILE = os.environ.get("SITE_SETTINGS_FILE", os.path.join(_DEFAULT_DATA, "site_settings.json"))
+ADMIN_AUTH_FILE = os.environ.get("ADMIN_AUTH_FILE", os.path.join(_DEFAULT_DATA, "admin_auth.json"))
+ADMIN_ACTIVITY_FILE = os.environ.get("ADMIN_ACTIVITY_FILE", os.path.join(_DEFAULT_DATA, "admin_activity.json"))
+API_KEYS_FILE = os.environ.get("API_KEYS_FILE", os.path.join(_DEFAULT_DATA, "api_keys.json"))
+API_USAGE_FILE = os.environ.get("API_USAGE_FILE", os.path.join(_DEFAULT_DATA, "api_usage.json"))
+
+# ─── Public API (Rust service `ytvid-api`, proxied at /api/v1) ───────────────
+# The Rust service listens on loopback and forwards authenticated API calls to
+# the private Flask endpoints under /api/_internal/v1 using API_INTERNAL_TOKEN.
+# Keep API_INTERNAL_TOKEN, the Rust service and Flask in sync (env var).
+PUBLIC_API_UPSTREAM = os.environ.get("PUBLIC_API_UPSTREAM", "http://127.0.0.1:8090").rstrip("/")
+API_INTERNAL_TOKEN = os.environ.get("API_INTERNAL_TOKEN", "")
+
 # ─── App metadata / secrets ──────────────────────────────────────────────────
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 DISABLE_BACKGROUND_JOBS = os.environ.get("DISABLE_BACKGROUND_JOBS", "").lower() in ("true", "1", "yes")
 
 # ─── Logging configuration ───────────────────────────────────────────────────

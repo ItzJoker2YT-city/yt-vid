@@ -31,6 +31,10 @@ from werkzeug.exceptions import RequestEntityTooLarge
 import config
 import engine
 import yt_auth
+import admin_auth
+import admin_log
+import api_keys
+import site_settings
 from halmblog import (
     get_ghana_songs_cached, search_cached_songs, get_cached_songs,
     get_total_pages, get_total_songs,
@@ -78,6 +82,20 @@ def _asset_version():
 
 
 ASSET_VERSION = _asset_version()
+
+
+def _apply_site_defaults():
+    """Apply persisted customization defaults (default quality) to runtime config."""
+    try:
+        s = site_settings.get()
+        q = str(s.get("default_quality") or "")
+        if q in config.QUALITY_OPTIONS:
+            config.DEFAULT_QUALITY = q
+    except Exception:
+        pass
+
+
+_apply_site_defaults()
 
 
 # ─── Visitor identity (each IP gets its own queue + history) ────────────────
@@ -236,8 +254,24 @@ def _rate_limited(kind, limit, window_seconds):
     return False
 
 
+def _maintenance_guard():
+    """When maintenance mode is on, pause new searches / downloads (503)."""
+    try:
+        s = site_settings.get()
+    except Exception:
+        return None
+    if not s.get("maintenance_enabled"):
+        return None
+    msg = s.get("maintenance_text") or "Downloads are paused for maintenance."
+    return jsonify({"error": msg, "maintenance": True,
+                    "title": s.get("maintenance_title") or "Maintenance"}), 503
+
+
 def _download_guard():
-    """Block a new download if this visitor is over the limits."""
+    """Block a new download if maintenance mode is on or this visitor is over the limits."""
+    paused = _maintenance_guard()
+    if paused:
+        return paused
     active = [t for t in engine.get_client_tasks(g.client_id)
               if t.status in ("queued", "downloading", "converting", "paused")]
     if len(active) >= config.MAX_ACTIVE_PER_USER:
@@ -250,6 +284,9 @@ def _download_guard():
 
 
 def _search_guard():
+    paused = _maintenance_guard()
+    if paused:
+        return paused
     if _rate_limited("search", config.SEARCHES_PER_10_MIN, 600):
         return jsonify({"error": "Too many searches. Please wait a few minutes."}), 429
     return None
@@ -455,17 +492,18 @@ _ADMIN_MAX_FAILS = 8
 _ADMIN_FAIL_WINDOW = 15 * 60
 
 
-def _admin_password():
-    return getattr(config, "ADMIN_PASSWORD", "") or ""
-
-
 def _is_admin():
-    return bool(session.get("is_admin"))
+    if not session.get("is_admin"):
+        return False
+    try:
+        return int(session.get("admin_epoch", -1)) == admin_auth.session_epoch()
+    except (TypeError, ValueError):
+        return False
 
 
 def _admin_api_guard():
     """Return a JSON error response when the admin API is locked or not authed."""
-    if not _admin_password():
+    if admin_auth.panel_locked():
         return jsonify({"error": "Admin panel is locked — set ADMIN_PASSWORD on the server."}), 403
     if not _is_admin():
         return jsonify({"error": "Admin login required."}), 401
@@ -474,11 +512,11 @@ def _admin_api_guard():
 
 @app.route("/admin")
 def admin_page():
-    """Admin panel — connect the shared YouTube account used by all downloads."""
+    """Admin panel — YouTube account, customize, API keys, queue, cache, logs, security."""
     return render_template(
         "admin.html",
         admin_authed=_is_admin(),
-        admin_locked=not _admin_password(),
+        admin_locked=admin_auth.panel_locked(),
         asset_version=ASSET_VERSION,
         version=config.VERSION,
     )
@@ -486,8 +524,7 @@ def admin_page():
 
 @app.route("/api/admin/login", methods=["POST"])
 def api_admin_login():
-    password = _admin_password()
-    if not password:
+    if admin_auth.panel_locked():
         return jsonify({"error": "Admin panel is locked — set ADMIN_PASSWORD on the server."}), 403
     ip = _client_ip()
     now = time.time()
@@ -503,7 +540,7 @@ def api_admin_login():
             return jsonify({"error": "Too many failed attempts. Try again in 15 minutes."}), 429
     data = request.get_json(silent=True) or {}
     given = str(data.get("password") or "")
-    if not hmac.compare_digest(given.encode("utf-8"), password.encode("utf-8")):
+    if not admin_auth.verify_password(given):
         with _ADMIN_FAILS_LOCK:
             _ADMIN_FAILS[ip].append(now)
         return jsonify({"error": "Incorrect admin password."}), 401
@@ -511,13 +548,17 @@ def api_admin_login():
         _ADMIN_FAILS.pop(ip, None)
     session.clear()
     session["is_admin"] = True
+    session["admin_epoch"] = admin_auth.session_epoch()
     session.permanent = True
     app.logger.info("Admin login succeeded from %s", ip)
+    admin_log.log("login", f"Admin signed in from {ip}")
     return jsonify({"success": True})
 
 
 @app.route("/api/admin/logout", methods=["POST"])
 def api_admin_logout():
+    if _is_admin():
+        admin_log.log("logout", "Admin signed out")
     session.clear()
     return jsonify({"success": True})
 
@@ -553,6 +594,8 @@ def api_admin_youtube_save():
         status = yt_auth.save_cookies(raw, label=label, source=source)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+    admin_log.log("youtube", f"Connected YouTube cookies ({status.get('cookie_count', 0)} cookies, "
+                             f"{'signed-in' if status.get('signed_in_cookies') else 'no sign-in cookies'})")
     return jsonify(status)
 
 
@@ -564,7 +607,9 @@ def api_admin_youtube_verify():
         return blocked
     if not yt_auth.status().get("connected"):
         return jsonify({"ok": False, "message": "No YouTube account connected yet."}), 400
-    return jsonify(engine.verify_youtube_auth())
+    result = engine.verify_youtube_auth()
+    admin_log.log("youtube", "YouTube verification " + ("passed" if result.get("ok") else "failed"))
+    return jsonify(result)
 
 
 @app.route("/api/admin/youtube/disconnect", methods=["POST"])
@@ -575,6 +620,7 @@ def api_admin_youtube_disconnect():
     status = yt_auth.clear()
     status["events"] = [{"at": yt_auth.utc_now(), "kind": "disconnected",
                          "message": "Disconnected from the Admin panel"}]
+    admin_log.log("youtube", "Disconnected the YouTube account (cookie jar deleted)")
     return jsonify(status)
 
 
@@ -584,12 +630,19 @@ def api_youtube_status():
     return jsonify(yt_auth.public_status())
 
 
+# Extra admin sections (overview, customize, API keys, queue, cache, logs, security)
+from admin_routes import admin_bp  # noqa: E402
+
+app.register_blueprint(admin_bp)
+
+
 # ─── Page Routes ──────────────────────────────────────────────────────────────
 
 @app.route("/")
 def index():
     """Main page — the downloader UI."""
     return render_template("index.html", default_quality=config.DEFAULT_QUALITY,
+                           site=site_settings.get(),
                            asset_version=ASSET_VERSION, version=config.VERSION)
 
 
@@ -630,6 +683,7 @@ def api_health():
         "disk_free_bytes": disk_free,
         "background_jobs": not config.DISABLE_BACKGROUND_JOBS,
         "youtube_connected": yt_auth.status().get("connected", False),
+        "maintenance": bool(site_settings.get().get("maintenance_enabled")),
     })
 
 
@@ -1109,6 +1163,7 @@ def api_settings():
         "max_concurrent": config.MAX_CONCURRENT_DOWNLOADS,
         "max_queue": config.MAX_QUEUE_SIZE,
         "version": config.VERSION,
+        "site": site_settings.public(),
     })
 
 

@@ -161,6 +161,11 @@ function initDownloadForm() {
         e.preventDefault();
         await submitDownload();
     });
+    // Apply the admin-configured default format (audio vs video) on load.
+    const dlTypeEl = document.getElementById('dl-type');
+    if (dlTypeEl && dlTypeEl.value === 'video' && typeof handleTypeChange === 'function') {
+        handleTypeChange();
+    }
 }
 
 function updateLinkCount() {
@@ -173,8 +178,15 @@ async function refreshConnectionStatus() {
     try {
         const res = await fetch('/api/settings', { cache: 'no-store' });
         if (!res.ok) throw new Error('Unavailable');
-        badge.className = 'connection-pill online';
-        badge.lastChild.textContent = ' Server online';
+        const data = await res.json().catch(() => ({}));
+        const site = data.site || {};
+        if (site.maintenance_enabled) {
+            badge.className = 'connection-pill';
+            badge.lastChild.textContent = ' Maintenance';
+        } else {
+            badge.className = 'connection-pill online';
+            badge.lastChild.textContent = ' Server online';
+        }
     } catch {
         badge.className = 'connection-pill offline';
         badge.lastChild.textContent = ' Server offline';

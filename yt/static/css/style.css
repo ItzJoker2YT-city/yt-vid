@@ -2409,3 +2409,75 @@ mark.hl {
     }
     .bg-scene .orb { animation: none; }
 }
+
+/* ─── Site banners driven by Admin → Custom (announcement + maintenance) ─── */
+.site-banners {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0 0 18px;
+}
+
+.site-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 13px 16px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+    box-shadow: var(--glass-inset);
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--text-secondary);
+}
+
+.site-banner-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 9px;
+    border: 1px solid var(--glass-border-strong);
+    background: rgba(255, 255, 255, 0.08);
+    font-size: 13px;
+    color: var(--text-primary);
+}
+
+.site-banner-copy { min-width: 0; flex: 1; }
+.site-banner-copy strong { display: block; margin-bottom: 1px; color: var(--text-primary); font-weight: 650; }
+.site-banner-copy span { word-break: break-word; }
+
+.site-banner-tag {
+    flex: none;
+    align-self: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 200, 107, 0.4);
+    background: rgba(255, 200, 107, 0.12);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--warning);
+}
+
+.site-banner-info { border-color: var(--glass-border-strong); }
+.site-banner-success { border-color: rgba(63, 224, 165, 0.32); background: rgba(63, 224, 165, 0.07); }
+.site-banner-success .site-banner-icon { border-color: rgba(63, 224, 165, 0.4); background: rgba(63, 224, 165, 0.14); color: var(--success); }
+.site-banner-success .site-banner-copy strong { color: var(--success); }
+.site-banner-warning { border-color: rgba(255, 200, 107, 0.32); background: rgba(255, 200, 107, 0.07); }
+.site-banner-warning .site-banner-icon { border-color: rgba(255, 200, 107, 0.4); background: rgba(255, 200, 107, 0.14); color: var(--warning); }
+.site-banner-warning .site-banner-copy strong { color: var(--warning); }
+.site-banner-danger { border-color: rgba(255, 107, 129, 0.32); background: rgba(255, 107, 129, 0.07); }
+.site-banner-danger .site-banner-icon { border-color: rgba(255, 107, 129, 0.4); background: rgba(255, 107, 129, 0.14); color: var(--danger); }
+.site-banner-danger .site-banner-copy strong { color: var(--danger); }
+
+@media (max-width: 760px) {
+    .site-banners { margin-bottom: 14px; }
+    .site-banner { padding: 11px 12px; font-size: 13px; gap: 10px; }
+    .site-banner-tag { display: none; }
+}

@@ -35,3 +35,10 @@ data/yt_cookies.txt*
 data/yt_auth_state.json*
 cookies.txt*
 
+# Admin workspace + public API runtime state (private — never commit)
+data/site_settings.json*
+data/admin_auth.json*
+data/admin_activity.json*
+data/api_keys.json*
+data/api_usage.json*
+

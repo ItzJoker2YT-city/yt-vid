@@ -14,6 +14,7 @@ A fast, self-hosted downloader for DJs and music lovers. Download YouTube audio 
 |---|---|---|
 | **ffmpeg** | MP3 conversion, trimming, merged video. **Without it, MP3 downloads fail** (`ffprobe and ffmpeg not found`) | `sudo apt install -y ffmpeg` |
 | Python **3.10+** (3.11+ recommended) | App runtime; yt-dlp warns on 3.10 | `sudo apt install -y python3-venv python3-pip` |
+| Rust toolchain *(optional)* | Only for the public API gateway (`api-rs/`, Axum) | `curl https://sh.rustup.rs -sSf \| sh` |
 | Nginx (optional) | Reverse proxy for HTTPS / domain | `sudo apt install -y nginx` |
 | ~1 GB RAM, ~2 GB disk | Downloads + cache | — |
 
@@ -191,6 +192,10 @@ Or skip nginx entirely and use a **Cloudflare Tunnel** pointing to `http://127.0
 | `GHANA_SEARCH_WORKERS` | `16` | Parallel listing workers for archive super-search |
 | `DISABLE_BACKGROUND_JOBS` | *(empty)* | Set to `1` to skip cache warm-up / background crawlers (tests, CLI) |
 | `WAITRESS_THREADS` | `8` | Worker threads for the built-in Waitress server |
+| `ADMIN_PASSWORD` | _(falls back to `SITE_PASSWORD`)_ | Initial `/admin` password; the panel can save its own PBKDF2 password hash in `data/admin_auth.json` (the env value stays as fallback/reset) |
+| `API_INTERNAL_TOKEN` | _(empty)_ | Shared secret between Flask and the Rust gateway. Empty = public API disabled (503) |
+| `PUBLIC_API_UPSTREAM` | `http://127.0.0.1:8090` | Loopback address of the Rust gateway that Flask proxies `/api/v1/*` to |
+| `SITE_SETTINGS_FILE` / `ADMIN_AUTH_FILE` / `ADMIN_ACTIVITY_FILE` / `API_KEYS_FILE` / `API_USAGE_FILE` | `data/<name>.json` | Optional runtime-state path overrides (all gitignored, chmod 600) |
 
 ---
 
@@ -320,24 +325,136 @@ downloads are merged back automatically, and **Disconnect** deletes it immediate
 
 ---
 
+## Admin workspace (`/admin`)
+
+The admin panel is password-protected (never publicly exposed) and organized into 8 tabs. Version 2.2.0.
+
+| Tab | What it does |
+|---|---|
+| **Overview** | Stat cards (YouTube account, active queue, library songs, API requests today, uptime, disk free), quick actions, system status (Rust gateway, API keys, token, cookie jar, maintenance, banners, proxy routes, background jobs, password source) and recent admin activity. |
+| **Connected** | Existing shared YouTube cookie flow: upload/paste `cookies.txt` or JSON, verify, disconnect, live status. One alt account powers every visitor's YouTube search/download/probe. |
+| **API** | Create/edit/revoke/delete public API keys (raw key shown **once**), per-key limits, one-time key reveal, endpoint reference, curl examples, and live Rust gateway status. |
+| **Custom** | Site name, tagline, default format (Audio MP3 / Video MP4) and default audio quality, homepage announcement banner (type, title, text, enabled), availability note (title, text, enabled, admin link), maintenance mode (title, text, enabled), reset to defaults. Applied immediately. |
+| **Queue** | Every visitor's tasks in one place (summary chips, 5 s auto-refresh): cancel active/queued tasks, remove tasks, clear finished. |
+| **Library** | Ghana Music cache stats (songs, cached rows, deepest page, archive pages, storage, backend) and background jobs: refresh, deep cache, MP3 filler — with live progress polling. |
+| **Logs** | Tail app / stdout / stderr logs plus the admin activity trail (lines selector, refresh, copy, clear activity). `yts_live_…` API keys are masked in output. |
+| **Security** | Change admin password (PBKDF2-SHA256, 600k iterations, saved to `data/admin_auth.json`), reset to the `ADMIN_PASSWORD` env value, sign out other sessions (session epoch bump), diagnostics. |
+
+Runtime state written by the panel (all `chmod 600`, gitignored, never in the repo):
+
+- `data/site_settings.json` — Custom tab settings (cached by mtime, defaults when absent).
+- `data/admin_auth.json` — PBKDF2 password hash + session epoch (env `ADMIN_PASSWORD` remains fallback).
+- `data/admin_activity.json` — last 120 admin actions (no secrets).
+- `data/api_keys.json` — API key metadata + SHA-256 hashes (raw keys are never stored).
+- `data/api_usage.json` — per-key counters written by the Rust gateway.
+
+Site customization applies to the homepage template and runtime: default format/quality are pre-selected, the announcement banner and availability note render from settings, and maintenance mode returns HTTP 503 for downloads, search and artist/album lookups while showing a maintenance banner on the homepage.
+
+---
+
+## Public API (Rust gateway)
+
+External apps can send requests with an API key created in **Admin → API**. The public surface is a **Rust (Axum) gateway** in `api-rs/` (`ytvid-api`) listening on loopback (`127.0.0.1:8090`). Flask proxies `/api/v1/*` to it; the gateway is the only component that authenticates API keys and enforces rate limits, then forwards allowed calls to Flask's loopback-only `/api/_internal/v1/*` endpoints with a shared `X-Internal-Token`. Neither the internal endpoints nor `/api/admin/*` are reachable without the right credentials.
+
+### Build & run
+
+```bash
+# On the VPS (needs the Rust toolchain; first build takes a few minutes)
+cd api-rs
+cargo build --release          # → target/release/ytvid-api
+
+# Run (manually or under supervisor/systemd) — must share API_INTERNAL_TOKEN with Flask
+API_BIND=127.0.0.1:8090 \
+YT_DATA_DIR=/root/yt-vid/yt/data \
+FLASK_UPSTREAM=http://127.0.0.1:5000 \
+API_INTERNAL_TOKEN=<same random secret as Flask> \
+PUBLIC_API_URL=https://ytb.runhost.bond \
+./target/release/ytvid-api
+```
+
+Example supervisor program (`/etc/supervisor/conf.d/ytvid-api.conf`):
+
+```ini
+[program:ytvid-api]
+command=/root/yt-vid/api-rs/target/release/ytvid-api
+directory=/root/yt-vid/api-rs
+environment=API_BIND="127.0.0.1:8090",YT_DATA_DIR="/root/yt-vid/yt/data",FLASK_UPSTREAM="http://127.0.0.1:5000",API_INTERNAL_TOKEN="<secret>",PUBLIC_API_URL="https://ytb.runhost.bond"
+autostart=true
+autorestart=true
+startsecs=3
+stdout_logfile=/var/log/ytvid-api.out.log
+stderr_logfile=/var/log/ytvid-api.err.log
+stdout_logfile_maxbytes=10MB
+stderr_logfile_maxbytes=10MB
+```
+
+Add `API_INTERNAL_TOKEN="<secret>"` (and optionally `PUBLIC_API_UPSTREAM="http://127.0.0.1:8090"`) to the `ytvid` program environment as well, then restart both programs. Generate a secret with `openssl rand -hex 32`.
+
+> If `API_INTERNAL_TOKEN` is empty on either side, `/api/v1/*` (Flask) or the gateway returns `503` — the rest of the site keeps working.
+
+### Endpoints
+
+All routes live under `/api/v1` on the public site and require `Authorization: Bearer yts_live_…` (or `X-API-Key: yts_live_…`).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Gateway health (no auth) |
+| `GET` | `/me` | Key name, limits and current usage |
+| `GET` | `/stats` | Queue, library, maintenance and rate-limit snapshot |
+| `POST` | `/download` | Queue a YouTube link, or up to `max_urls` links, as MP3/MP4 |
+| `GET` | `/tasks/{task_id}` | Progress/result of a task created by this key |
+| `POST` | `/search` | YouTube search (`query`, `max_results` ≤ 20) |
+| `POST` | `/info` | Title, duration and playlist info for a link |
+
+```bash
+export YTS_API_KEY="yts_live_…"          # shown once when created in Admin → API
+BASE="https://ytb.runhost.bond/api/v1"
+
+curl -s -H "Authorization: Bearer $YTS_API_KEY" "$BASE/me"
+curl -s -X POST "$BASE/download" \
+  -H "Authorization: Bearer $YTS_API_KEY" -H "Content-Type: application/json" \
+  -d '{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","format":"audio","quality":"320"}'
+curl -s -H "Authorization: Bearer $YTS_API_KEY" "$BASE/tasks/<task_id>"
+curl -s -X POST "$BASE/search" \
+  -H "Authorization: Bearer $YTS_API_KEY" -H "Content-Type: application/json" \
+  -d '{"query":"ghana music","max_results":5}'
+```
+
+- **Keys**: `yts_live_<40 hex>`; only the SHA-256 hash and a short prefix are stored in `data/api_keys.json`. Defaults: 30 requests/min, 500/day, 5 URLs per request (all editable per key; up to 25 URLs). Max 50 keys. Revoking takes effect immediately; deleting also removes usage stats.
+- **Rate limits**: every response carries `X-RateLimit-Limit-Minute`, `X-RateLimit-Remaining-Minute`, `X-RateLimit-Limit-Day`, `X-RateLimit-Remaining-Day`; over-limit returns `429` with `Retry-After`.
+- **Errors**: JSON `{ "success": false, "error": "…" }` with `400` (bad JSON/validation), `401`/`403` (missing/invalid/revoked key), `404` (unknown task or task owned by another key), `429`, `503` (gateway/token/maintenance/queue full). Tasks created through the API are tagged `api:<key_id>` and only visible to that key.
+- **Usage**: counted by the Rust gateway into `data/api_usage.json` (daily + total + last used), reflected in Admin → Overview/API.
+
+---
+
 ## Project Structure
 
 ```
-yt/
-├── app.py               # Flask routes & API
-├── config.py            # Settings (env vars)
-├── engine.py            # Download engine (yt-dlp)
-├── halmblog.py          # Ghana Music data layer + resilient fallbacks
-├── halmblog_client/     # Reverse-engineered Halmblog API client (requests)
-├── cache_db.py          # Neon Postgres / SQLite cache + per-visitor history
-├── requirements.txt     # Python deps
-├── tests/               # unittest smoke tests (parsers, API, engine helpers)
-├── Dockerfile           # Production image (ffmpeg included)
-├── docker-compose.yml   # Production compose
-├── scripts/install.sh   # One-command VPS installer
-├── static/              # CSS + JS
-├── templates/           # HTML
-└── data/                # History + Ghana cache (persistent)
+yt-vid/
+├── api-rs/              # Rust public API gateway (ytvid-api, Axum, loopback :8090)
+│   ├── src/main.rs      # API-key auth, rate limits, usage counters, forwarding
+│   ├── Cargo.toml
+│   └── Cargo.lock
+└── yt/
+    ├── app.py               # Flask routes & API
+    ├── config.py            # Settings (env vars, VERSION 2.2.0)
+    ├── engine.py            # Download engine (yt-dlp)
+    ├── admin_routes.py      # /admin APIs, queue/library/logs/security, /api/v1 proxy, /api/_internal/v1
+    ├── admin_auth.py        # PBKDF2 admin password + session epoch
+    ├── admin_log.py         # Admin activity trail
+    ├── api_keys.py          # API key hashing, limits, usage stats
+    ├── site_settings.py     # Custom tab settings persistence
+    ├── halmblog.py          # Ghana Music data layer + resilient fallbacks
+    ├── halmblog_client/     # Reverse-engineered Halmblog API client (requests)
+    ├── cache_db.py          # Neon Postgres / SQLite cache + per-visitor history
+    ├── requirements.txt     # Python deps
+    ├── tests/               # unittest suite (parsers, API, admin tabs, API gateway)
+    ├── Dockerfile           # Production image (ffmpeg included)
+    ├── docker-compose.yml   # Production compose
+    ├── scripts/install.sh   # One-command VPS installer
+    ├── static/              # CSS + JS (admin.css / admin.js = 8-tab workspace)
+    ├── templates/           # HTML (admin.html, index.html)
+    └── data/                # Runtime state (history, cache, cookies, settings, API keys — gitignored)
 ```
 
 ## Features
@@ -377,9 +494,18 @@ If `DATABASE_URL` is not set, the app falls back to local SQLite/JSON files.
 | `SESSION_COOKIE_SECURE` | _(off)_ | Set to `1` when the admin panel is only served over HTTPS |
 
 Admin panel API (all require an admin session, never exposed publicly):
-`POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/youtube`,
-`POST /api/admin/youtube/cookies`, `POST /api/admin/youtube/verify`,
-`POST /api/admin/youtube/disconnect`. `GET /api/youtube-status` is a public,
-non-sensitive summary (connected / signed-in / last verification ok).
+
+- Auth: `POST /api/admin/login`, `POST /api/admin/logout`
+- YouTube: `GET /api/admin/youtube`, `POST /api/admin/youtube/cookies`, `POST /api/admin/youtube/verify`, `POST /api/admin/youtube/disconnect`
+- Workspace: `GET /api/admin/overview`, `GET|PUT /api/admin/settings`, `POST /api/admin/settings/reset`
+- API keys: `GET|POST /api/admin/api-keys`, `PATCH|DELETE /api/admin/api-keys/<id>`, `POST /api/admin/api-keys/<id>/revoke`, `GET /api/admin/api-status`
+- Queue: `GET /api/admin/queue`, `POST /api/admin/queue/<task_id>/<cancel|remove>`, `POST /api/admin/queue/clear-finished`
+- Library: `GET /api/admin/cache`, `POST /api/admin/cache/<refresh|deep|mp3>/start`
+- Logs: `GET /api/admin/logs?source=app|out|err|activity&lines=…`, `POST /api/admin/logs/activity/clear`
+- Security: `GET /api/admin/security`, `POST /api/admin/password`, `POST /api/admin/password/reset-env`, `POST /api/admin/sessions/revoke`
+
+`GET /api/youtube-status` is a public, non-sensitive summary (connected / signed-in / last verification ok).
+
+Public API proxy: `/api/v1` and `/api/v1/<path>` (GET/POST) forward to the Rust gateway and return `503` when the gateway or token is not configured. Internal Flask endpoints under `/api/_internal/v1/*` are loopback-only and require `X-Internal-Token`.
 
 Each visitor (by IP) gets their own download queue and history. IPs are stored only as a salted hash.

@@ -1,0 +1,21 @@
+[package]
+name = "ytvid-api"
+version = "1.0.0"
+edition = "2021"
+description = "Public API gateway for YT Studio — API-key auth, rate limits, usage tracking"
+publish = false
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

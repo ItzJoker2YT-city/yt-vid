@@ -31,11 +31,11 @@
                 <div class="icon" aria-hidden="true">▶</div>
                 <div class="logo-text">
                     <h1>YT Studio<span class="logo-dot">.</span> <span class="admin-badge">Admin</span></h1>
-                    <p class="header-caption">Shared YouTube account &amp; site controls</p>
+                    <p class="header-caption">Site controls · YouTube account · API</p>
                 </div>
             </div>
             <div class="header-right">
-                <a class="btn btn-sm btn-secondary" href="/">← Back to Studio</a>
+                <a class="btn btn-sm btn-secondary" href="/" target="_blank" rel="noopener">Open site ↗</a>
                 {% if admin_authed and not admin_locked %}
                 <button class="btn btn-sm btn-secondary" id="admin-logout-btn" type="button">Log out</button>
                 {% endif %}
@@ -61,7 +61,7 @@
         <section class="card admin-login-card">
             <div class="admin-lock-icon" aria-hidden="true">🔐</div>
             <h2 class="card-title">Admin login</h2>
-            <p class="admin-lead">Enter the admin password to manage the shared YouTube account used for downloads.</p>
+            <p class="admin-lead">Enter the admin password to manage the site, the shared YouTube account and the public API.</p>
             <form id="admin-login-form" autocomplete="off">
                 <div class="input-group">
                     <label for="admin-password">Admin password</label>
@@ -73,126 +73,579 @@
         </section>
 
         {% else %}
-        <!-- ═══ Panel ═══ -->
-        <section class="card admin-status-card" id="yt-status-card">
-            <div class="section-heading">
-                <div>
-                    <span class="section-kicker">SHARED YOUTUBE ACCESS</span>
-                    <h2 class="card-title">YouTube account</h2>
-                </div>
-                <div class="admin-status-actions">
-                    <button class="btn btn-sm btn-secondary" id="yt-verify-btn" type="button">✓ Verify connection</button>
-                    <button class="btn btn-sm btn-danger" id="yt-disconnect-btn" type="button">Disconnect</button>
-                </div>
+        <!-- ═══ Tabbed panel ═══ -->
+        <nav class="admin-tabs" role="tablist" aria-label="Admin sections" id="admin-tabs">
+            <button class="admin-tab active" type="button" role="tab" aria-selected="true" aria-controls="atab-overview" data-atab="overview" id="admin-tab-overview">
+                <span class="admin-tab-icon" aria-hidden="true">◈</span><span class="admin-tab-label">Overview</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-connected" data-atab="connected" id="admin-tab-connected">
+                <span class="admin-tab-icon" aria-hidden="true">▶</span><span class="admin-tab-label">Connected</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-api" data-atab="api" id="admin-tab-api">
+                <span class="admin-tab-icon" aria-hidden="true">⌘</span><span class="admin-tab-label">API</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-custom" data-atab="custom" id="admin-tab-custom">
+                <span class="admin-tab-icon" aria-hidden="true">✎</span><span class="admin-tab-label">Custom</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-queue" data-atab="queue" id="admin-tab-queue">
+                <span class="admin-tab-icon" aria-hidden="true">↓</span><span class="admin-tab-label">Queue</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-library" data-atab="library" id="admin-tab-library">
+                <span class="admin-tab-icon" aria-hidden="true">♫</span><span class="admin-tab-label">Library</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-logs" data-atab="logs" id="admin-tab-logs">
+                <span class="admin-tab-icon" aria-hidden="true">≡</span><span class="admin-tab-label">Logs</span>
+            </button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="atab-security" data-atab="security" id="admin-tab-security">
+                <span class="admin-tab-icon" aria-hidden="true">⚿</span><span class="admin-tab-label">Security</span>
+            </button>
+        </nav>
+
+        <div class="admin-panels">
+
+        <!-- ═══════════ OVERVIEW ═══════════ -->
+        <section class="admin-tabpanel" id="atab-overview" data-atab="overview" role="tabpanel" aria-labelledby="admin-tab-overview">
+            <div class="admin-stat-grid" id="ov-stats">
+                <div class="card admin-stat-card"><span class="admin-stat-label">YouTube account</span><strong class="admin-stat-value" id="ov-stat-yt">…</strong><span class="admin-stat-sub" id="ov-stat-yt-sub">Checking…</span></div>
+                <div class="card admin-stat-card"><span class="admin-stat-label">Active queue</span><strong class="admin-stat-value" id="ov-stat-queue">…</strong><span class="admin-stat-sub" id="ov-stat-queue-sub">—</span></div>
+                <div class="card admin-stat-card"><span class="admin-stat-label">Library songs</span><strong class="admin-stat-value" id="ov-stat-songs">…</strong><span class="admin-stat-sub" id="ov-stat-songs-sub">—</span></div>
+                <div class="card admin-stat-card"><span class="admin-stat-label">API requests today</span><strong class="admin-stat-value" id="ov-stat-api">…</strong><span class="admin-stat-sub" id="ov-stat-api-sub">—</span></div>
+                <div class="card admin-stat-card"><span class="admin-stat-label">Uptime</span><strong class="admin-stat-value" id="ov-stat-uptime">…</strong><span class="admin-stat-sub" id="ov-stat-uptime-sub">—</span></div>
+                <div class="card admin-stat-card"><span class="admin-stat-label">Disk free</span><strong class="admin-stat-value" id="ov-stat-disk">…</strong><span class="admin-stat-sub" id="ov-stat-disk-sub">—</span></div>
             </div>
 
-            <div class="yt-status-row" id="yt-status-row" aria-live="polite">
-                <span class="yt-dot" id="yt-dot"></span>
-                <div class="yt-status-copy">
-                    <div class="yt-status-title" id="yt-status-title">Checking connection…</div>
-                    <div class="yt-status-sub" id="yt-status-sub"></div>
-                </div>
+            <div class="admin-two-col">
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">JUMP IN</span><h2 class="card-title">Quick actions</h2></div>
+                    </div>
+                    <div class="admin-quick-grid">
+                        <button class="admin-quick-btn" type="button" data-goto="connected"><span aria-hidden="true">▶</span><div><strong>Connect YouTube</strong><small>Shared alt account cookies</small></div></button>
+                        <button class="admin-quick-btn" type="button" data-goto="api"><span aria-hidden="true">⌘</span><div><strong>Manage API keys</strong><small>Let other apps send requests</small></div></button>
+                        <button class="admin-quick-btn" type="button" data-goto="custom"><span aria-hidden="true">✎</span><div><strong>Customize site</strong><small>Name, banner, defaults</small></div></button>
+                        <button class="admin-quick-btn" type="button" data-goto="queue"><span aria-hidden="true">↓</span><div><strong>Watch the queue</strong><small>Live downloads</small></div></button>
+                        <button class="admin-quick-btn" type="button" data-goto="library"><span aria-hidden="true">♫</span><div><strong>Refresh library</strong><small>Ghana Music cache</small></div></button>
+                        <button class="admin-quick-btn" type="button" data-goto="logs"><span aria-hidden="true">≡</span><div><strong>Read logs</strong><small>App + activity trail</small></div></button>
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">AT A GLANCE</span><h2 class="card-title">System status</h2></div>
+                        <button class="btn btn-sm btn-secondary" type="button" id="ov-refresh-btn">↻ Refresh</button>
+                    </div>
+                    <ul class="admin-kv" id="ov-system"></ul>
+                </section>
             </div>
 
-            <div class="yt-verify-box" id="yt-verify-box" hidden></div>
-            <div class="yt-events" id="yt-events" hidden></div>
+            <section class="card">
+                <div class="section-heading">
+                    <div><span class="section-kicker">AUDIT TRAIL</span><h2 class="card-title">Recent admin activity</h2></div>
+                    <button class="btn btn-sm btn-secondary" type="button" data-goto="logs">All logs →</button>
+                </div>
+                <div id="ov-activity" class="admin-activity"></div>
+            </section>
         </section>
 
-        <section class="card admin-connect-card">
-            <div class="section-heading">
-                <div>
-                    <span class="section-kicker">SET IT UP ONCE</span>
-                    <h2 class="card-title">Connect the alt account</h2>
-                </div>
-            </div>
-
-            <p class="admin-lead">
-                One YouTube account is connected here and used for <strong>every visitor's</strong> YouTube
-                download, playlist, search and metadata check. Halmblog Ghana Music never needs it.
-            </p>
-
-            <ol class="admin-steps">
-                <li>
-                    <div class="step-num">1</div>
+        <!-- ═══════════ CONNECTED (YouTube) ═══════════ -->
+        <section class="admin-tabpanel" id="atab-connected" data-atab="connected" role="tabpanel" aria-labelledby="admin-tab-connected" hidden>
+            <section class="card admin-status-card" id="yt-status-card">
+                <div class="section-heading">
                     <div>
-                        <strong>Sign in with the alt account.</strong>
-                        Open <a href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">youtube.com</a>
-                        in a private/incognito window and sign in with the throwaway (alt) Google account you
-                        want YT Studio to use. Don't use your main account — accounts can get limited.
+                        <span class="section-kicker">SHARED YOUTUBE ACCESS</span>
+                        <h2 class="card-title">YouTube account</h2>
                     </div>
-                </li>
-                <li>
-                    <div class="step-num">2</div>
+                    <div class="admin-status-actions">
+                        <button class="btn btn-sm btn-secondary" id="yt-verify-btn" type="button">✓ Verify connection</button>
+                        <button class="btn btn-sm btn-danger" id="yt-disconnect-btn" type="button">Disconnect</button>
+                    </div>
+                </div>
+
+                <div class="yt-status-row" id="yt-status-row" aria-live="polite">
+                    <span class="yt-dot" id="yt-dot"></span>
+                    <div class="yt-status-copy">
+                        <div class="yt-status-title" id="yt-status-title">Checking connection…</div>
+                        <div class="yt-status-sub" id="yt-status-sub"></div>
+                    </div>
+                </div>
+
+                <div class="yt-verify-box" id="yt-verify-box" hidden></div>
+                <div class="yt-events" id="yt-events" hidden></div>
+            </section>
+
+            <section class="card admin-connect-card">
+                <div class="section-heading">
                     <div>
-                        <strong>Install a cookie export extension.</strong>
-                        <div class="ext-links">
-                            <a class="btn btn-sm btn-secondary" href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY · Chrome</a>
-                            <a class="btn btn-sm btn-secondary" href="https://addons.mozilla.org/firefox/addon/get-cookies-txt-locally/" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY · Firefox</a>
-                            <a class="btn btn-sm btn-secondary" href="https://chromewebstore.google.com/detail/cookie-editor/hlkenndednhfkekhgcdicdfddnkalmdm" target="_blank" rel="noopener noreferrer">Cookie-Editor · Chrome</a>
+                        <span class="section-kicker">SET IT UP ONCE</span>
+                        <h2 class="card-title">Connect the alt account</h2>
+                    </div>
+                </div>
+
+                <p class="admin-lead">
+                    One YouTube account is connected here and used for <strong>every visitor's</strong> YouTube
+                    download, playlist, search and metadata check. Halmblog Ghana Music never needs it.
+                </p>
+
+                <ol class="admin-steps">
+                    <li>
+                        <div class="step-num">1</div>
+                        <div>
+                            <strong>Sign in with the alt account.</strong>
+                            Open <a href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">youtube.com</a>
+                            in a private/incognito window and sign in with the throwaway (alt) Google account you
+                            want YT Studio to use. Don't use your main account — accounts can get limited.
+                        </div>
+                    </li>
+                    <li>
+                        <div class="step-num">2</div>
+                        <div>
+                            <strong>Install a cookie export extension.</strong>
+                            <div class="ext-links">
+                                <a class="btn btn-sm btn-secondary" href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY · Chrome</a>
+                                <a class="btn btn-sm btn-secondary" href="https://addons.mozilla.org/firefox/addon/get-cookies-txt-locally/" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY · Firefox</a>
+                                <a class="btn btn-sm btn-secondary" href="https://chromewebstore.google.com/detail/cookie-editor/hlkenndednhfkekhgcdicdfddnkalmdm" target="_blank" rel="noopener noreferrer">Cookie-Editor · Chrome</a>
+                            </div>
+                        </div>
+                    </li>
+                    <li>
+                        <div class="step-num">3</div>
+                        <div>
+                            <strong>Export the YouTube cookies.</strong>
+                            While on youtube.com, open the extension and export <code>cookies.txt</code>
+                            (Netscape format) or JSON. Only <code>youtube.com</code> cookies are kept —
+                            everything else is discarded.
+                        </div>
+                    </li>
+                    <li>
+                        <div class="step-num">4</div>
+                        <div>
+                            <strong>Paste or drop the export here.</strong>
+                            Cookies are saved to a private server-side file (chmod 600), never shown back to
+                            the browser, and never sent anywhere except YouTube.
+                        </div>
+                    </li>
+                </ol>
+
+                <form id="yt-cookie-form" autocomplete="off">
+                    <div class="input-group">
+                        <div class="label-line">
+                            <label for="yt-cookie-input">Exported cookies (cookies.txt · JSON · Cookie header)</label>
+                            <button type="button" class="text-button" id="yt-clear-btn">Clear</button>
+                        </div>
+                        <textarea class="input-field admin-cookie-input" id="yt-cookie-input" spellcheck="false"
+                                  placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	…	__Secure-1PSID	…&#10;&#10;…or paste a JSON cookie export / Cookie header here…"></textarea>
+                    </div>
+
+                    <div class="admin-upload-row">
+                        <label class="admin-dropzone" id="yt-dropzone" for="yt-cookie-file">
+                            <input type="file" id="yt-cookie-file" accept=".txt,.json,text/plain,application/json" hidden>
+                            <span class="admin-dropzone-icon" aria-hidden="true">⬆</span>
+                            <span class="admin-dropzone-text">
+                                <strong>Drop a cookies.txt or JSON file</strong>
+                                <span>or click to choose — it fills the box above</span>
+                            </span>
+                        </label>
+                        <div class="input-group admin-label-field">
+                            <label for="yt-cookie-label">Account label <span class="admin-optional">optional</span></label>
+                            <input type="text" class="input-field" id="yt-cookie-label" maxlength="60"
+                                   placeholder="e.g. yt-alt-1 (only shown in the admin panel)">
                         </div>
                     </div>
-                </li>
-                <li>
-                    <div class="step-num">3</div>
-                    <div>
-                        <strong>Export the YouTube cookies.</strong>
-                        While on youtube.com, open the extension and export <code>cookies.txt</code>
-                        (Netscape format) or JSON. Only <code>youtube.com</code> cookies are kept —
-                        everything else is discarded.
-                    </div>
-                </li>
-                <li>
-                    <div class="step-num">4</div>
-                    <div>
-                        <strong>Paste or drop the export here.</strong>
-                        Cookies are saved to a private server-side file (chmod 600), never shown back to
-                        the browser, and never sent anywhere except YouTube.
-                    </div>
-                </li>
-            </ol>
 
-            <form id="yt-cookie-form" autocomplete="off">
-                <div class="input-group">
-                    <div class="label-line">
-                        <label for="yt-cookie-input">Exported cookies (cookies.txt · JSON · Cookie header)</label>
-                        <button type="button" class="text-button" id="yt-clear-btn">Clear</button>
+                    <div class="composer-actions">
+                        <span>After saving, the connection is verified live with YouTube automatically.</span>
+                        <button type="submit" class="btn btn-primary" id="yt-save-btn">Save cookies &amp; connect</button>
                     </div>
-                    <textarea class="input-field admin-cookie-input" id="yt-cookie-input" spellcheck="false"
-                              placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	…	__Secure-1PSID	…&#10;&#10;…or paste a JSON cookie export / Cookie header here…"></textarea>
+                </form>
+            </section>
+
+            <section class="card admin-how-card">
+                <h2 class="card-title"><span class="icon" aria-hidden="true">ℹ</span> How the connected account is used</h2>
+                <ul class="admin-how-list">
+                    <li><strong>Every visitor's YouTube download</strong> (audio and video, single links and playlists) uses this cookie jar through yt-dlp.</li>
+                    <li><strong>YouTube search, URL probing and playlist detection</strong> use it too, so the Discover tab works once an account is connected.</li>
+                    <li><strong>Cookies rotated by YouTube</strong> during a download are merged back into the stored jar automatically.</li>
+                    <li><strong>Disconnecting</strong> deletes the cookie file immediately; downloads fall back to anonymous requests.</li>
+                </ul>
+            </section>
+        </section>
+
+        <!-- ═══════════ API ═══════════ -->
+        <section class="admin-tabpanel" id="atab-api" data-atab="api" role="tabpanel" aria-labelledby="admin-tab-api" hidden>
+            <section class="card">
+                <div class="section-heading">
+                    <div>
+                        <span class="section-kicker">PUBLIC API · POWERED BY RUST</span>
+                        <h2 class="card-title">Send requests from anywhere</h2>
+                    </div>
+                    <span class="admin-pill" id="api-service-pill"><span class="admin-pill-dot"></span><span id="api-service-pill-text">Checking…</span></span>
+                </div>
+                <p class="admin-lead">
+                    External apps authenticate with an API key. Requests hit <code class="js-api-base">/api/v1</code>,
+                    are verified and rate-limited by the Rust gateway (<code>ytvid-api</code>), then queued on this server.
+                    Keys are stored hashed — the raw key is shown <strong>once</strong> when created.
+                </p>
+                <div class="admin-kv-row">
+                    <div class="admin-mini-kv"><span>Base URL</span><code class="js-api-base">/api/v1</code></div>
+                    <div class="admin-mini-kv"><span>Auth header</span><code>Authorization: Bearer yts_live_…</code></div>
+                    <div class="admin-mini-kv"><span>Requests today</span><strong id="api-requests-today">0</strong></div>
+                    <div class="admin-mini-kv"><span>Requests total</span><strong id="api-requests-total">0</strong></div>
+                </div>
+                <div class="admin-note" id="api-service-note" hidden></div>
+            </section>
+
+            <section class="card" id="api-new-key-card" hidden>
+                <div class="section-heading">
+                    <div><span class="section-kicker">COPY IT NOW</span><h2 class="card-title">New API key created</h2></div>
+                </div>
+                <p class="admin-lead">This key is shown only once. Store it somewhere safe — you won't be able to see it again.</p>
+                <div class="admin-key-reveal">
+                    <code id="api-new-key-value"></code>
+                    <button class="btn btn-sm btn-primary" type="button" id="api-new-key-copy">Copy key</button>
+                </div>
+                <pre class="admin-code" id="api-new-key-example"></pre>
+            </section>
+
+            <div class="admin-two-col admin-two-col-wide">
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">NEW KEY</span><h2 class="card-title">Create an API key</h2></div>
+                    </div>
+                    <form id="api-key-form" autocomplete="off">
+                        <div class="input-group">
+                            <label for="api-key-name">Key name</label>
+                            <input type="text" class="input-field" id="api-key-name" maxlength="40" placeholder="e.g. Telegram bot · my script" required>
+                        </div>
+                        <div class="admin-form-grid-3">
+                            <div class="input-group">
+                                <label for="api-key-per-min">Requests / minute</label>
+                                <input type="number" class="input-field" id="api-key-per-min" min="1" max="600" value="30">
+                            </div>
+                            <div class="input-group">
+                                <label for="api-key-per-day">Requests / day</label>
+                                <input type="number" class="input-field" id="api-key-per-day" min="1" max="100000" value="500">
+                            </div>
+                            <div class="input-group">
+                                <label for="api-key-max-urls">Max URLs / request</label>
+                                <input type="number" class="input-field" id="api-key-max-urls" min="1" max="25" value="5">
+                            </div>
+                        </div>
+                        <div class="composer-actions">
+                            <span>Limits are enforced by the Rust gateway in real time.</span>
+                            <button type="submit" class="btn btn-primary" id="api-key-create-btn">Create API key</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">REFERENCE</span><h2 class="card-title">Endpoints</h2></div>
+                    </div>
+                    <ul class="admin-endpoint-list">
+                        <li><span class="method-chip get">GET</span><code>/v1/me</code><span>Key info, limits and usage</span></li>
+                        <li><span class="method-chip get">GET</span><code>/v1/stats</code><span>Queue, library and maintenance status</span></li>
+                        <li><span class="method-chip post">POST</span><code>/v1/download</code><span>Queue a YouTube link (or up to <em>max URLs</em>) as MP3/MP4</span></li>
+                        <li><span class="method-chip get">GET</span><code>/v1/tasks/{task_id}</code><span>Progress / result of a queued task</span></li>
+                        <li><span class="method-chip post">POST</span><code>/v1/search</code><span>Search YouTube (<code>query</code>, <code>max_results</code> ≤ 20)</span></li>
+                        <li><span class="method-chip post">POST</span><code>/v1/info</code><span>Title, duration and playlist info for a link</span></li>
+                    </ul>
+                    <p class="admin-muted">Rate-limit headers on every response: <code>X-RateLimit-Limit-Minute</code>, <code>X-RateLimit-Remaining-Minute</code>, <code>X-RateLimit-Limit-Day</code>, <code>X-RateLimit-Remaining-Day</code>.</p>
+                </section>
+            </div>
+
+            <section class="card">
+                <div class="section-heading">
+                    <div><span class="section-kicker">ACTIVE KEYS</span><h2 class="card-title">API keys</h2></div>
+                    <button class="btn btn-sm btn-secondary" type="button" id="api-refresh-btn">↻ Refresh</button>
+                </div>
+                <div id="api-keys-list" class="admin-table-wrap"><div class="admin-empty">Loading keys…</div></div>
+            </section>
+
+            <section class="card">
+                <div class="section-heading">
+                    <div><span class="section-kicker">EXAMPLES</span><h2 class="card-title">Quick start with curl</h2></div>
+                    <button class="btn btn-sm btn-secondary" type="button" id="api-copy-example-btn">Copy</button>
+                </div>
+<pre class="admin-code" id="api-example-code"># 1. Check your key and limits
+curl -s -H "Authorization: Bearer $YTS_API_KEY" https://ytb.runhost.bond/api/v1/me
+
+# 2. Queue an MP3 download (single URL, or "urls": ["…", "…"])
+curl -s -X POST https://ytb.runhost.bond/api/v1/download \
+  -H "Authorization: Bearer $YTS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","format":"audio","quality":"320"}'
+
+# 3. Poll the task
+curl -s -H "Authorization: Bearer $YTS_API_KEY" \
+  https://ytb.runhost.bond/api/v1/tasks/TASK_ID
+
+# 4. Search YouTube
+curl -s -X POST https://ytb.runhost.bond/api/v1/search \
+  -H "Authorization: Bearer $YTS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"Black Sherif","max_results":5}'</pre>
+                <p class="admin-muted">Errors are JSON: <code>{"error": "message"}</code> with status 400 / 401 / 429 / 502 / 503.</p>
+            </section>
+        </section>
+
+        <!-- ═══════════ CUSTOM ═══════════ -->
+        <section class="admin-tabpanel" id="atab-custom" data-atab="custom" role="tabpanel" aria-labelledby="admin-tab-custom" hidden>
+            <form id="custom-form" autocomplete="off">
+                <div class="admin-two-col">
+                    <section class="card">
+                        <div class="section-heading">
+                            <div><span class="section-kicker">BRANDING</span><h2 class="card-title">Site identity</h2></div>
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-site-name">Site name</label>
+                            <input type="text" class="input-field" id="cs-site-name" data-setting="site_name" maxlength="40">
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-tagline">Tagline</label>
+                            <input type="text" class="input-field" id="cs-tagline" data-setting="tagline" maxlength="80">
+                        </div>
+                        <div class="admin-form-grid-2">
+                            <div class="input-group">
+                                <label for="cs-default-type">Default format</label>
+                                <select class="input-field" id="cs-default-type" data-setting="default_dl_type">
+                                    <option value="audio">Audio (MP3)</option>
+                                    <option value="video">Video (MP4)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="cs-default-quality">Default audio quality</label>
+                                <select class="input-field" id="cs-default-quality" data-setting="default_quality">
+                                    <option value="128">128 kbps — Compact</option>
+                                    <option value="192">192 kbps — Balanced</option>
+                                    <option value="320">320 kbps — High</option>
+                                </select>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="card">
+                        <div class="section-heading">
+                            <div><span class="section-kicker">HOMEPAGE BANNER</span><h2 class="card-title">Announcement</h2></div>
+                            <label class="admin-switch" title="Show the banner on the homepage">
+                                <input type="checkbox" id="cs-announcement-enabled" data-setting="announcement_enabled">
+                                <span class="admin-switch-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-announcement-type">Banner style</label>
+                            <select class="input-field" id="cs-announcement-type" data-setting="announcement_type">
+                                <option value="info">Info — neutral</option>
+                                <option value="success">Success — green</option>
+                                <option value="warning">Warning — yellow</option>
+                                <option value="danger">Alert — red</option>
+                            </select>
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-announcement-title">Title <span class="admin-optional">optional</span></label>
+                            <input type="text" class="input-field" id="cs-announcement-title" data-setting="announcement_title" maxlength="80" placeholder="e.g. New: 320 kbps audio is live">
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-announcement-text">Message</label>
+                            <textarea class="input-field" id="cs-announcement-text" data-setting="announcement_text" maxlength="400" rows="3" placeholder="Shown at the top of the homepage when enabled."></textarea>
+                        </div>
+                    </section>
                 </div>
 
-                <div class="admin-upload-row">
-                    <label class="admin-dropzone" id="yt-dropzone" for="yt-cookie-file">
-                        <input type="file" id="yt-cookie-file" accept=".txt,.json,text/plain,application/json" hidden>
-                        <span class="admin-dropzone-icon" aria-hidden="true">⬆</span>
-                        <span class="admin-dropzone-text">
-                            <strong>Drop a cookies.txt or JSON file</strong>
-                            <span>or click to choose — it fills the box above</span>
-                        </span>
-                    </label>
-                    <div class="input-group admin-label-field">
-                        <label for="yt-cookie-label">Account label <span class="admin-optional">optional</span></label>
-                        <input type="text" class="input-field" id="yt-cookie-label" maxlength="60"
-                               placeholder="e.g. yt-alt-1 (only shown in the admin panel)">
-                    </div>
+                <div class="admin-two-col">
+                    <section class="card">
+                        <div class="section-heading">
+                            <div><span class="section-kicker">DOWNLOADER TAB</span><h2 class="card-title">Availability note</h2></div>
+                            <label class="admin-switch" title="Show the availability note">
+                                <input type="checkbox" id="cs-availability-enabled" data-setting="availability_enabled">
+                                <span class="admin-switch-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-availability-title">Title</label>
+                            <input type="text" class="input-field" id="cs-availability-title" data-setting="availability_title" maxlength="80">
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-availability-text">Text</label>
+                            <textarea class="input-field" id="cs-availability-text" data-setting="availability_text" maxlength="280" rows="3"></textarea>
+                        </div>
+                        <label class="admin-check">
+                            <input type="checkbox" id="cs-availability-admin-link" data-setting="availability_admin_link">
+                            <span>Show the “Admin panel” link in the note</span>
+                        </label>
+                    </section>
+
+                    <section class="card admin-danger-card">
+                        <div class="section-heading">
+                            <div><span class="section-kicker">PAUSE THE SITE</span><h2 class="card-title">Maintenance mode</h2></div>
+                            <label class="admin-switch" title="Enable maintenance mode">
+                                <input type="checkbox" id="cs-maintenance-enabled" data-setting="maintenance_enabled">
+                                <span class="admin-switch-track" aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <p class="admin-muted">Blocks new downloads, searches and API downloads with HTTP 503 and shows a banner to visitors. Running tasks are not interrupted.</p>
+                        <div class="input-group">
+                            <label for="cs-maintenance-title">Title</label>
+                            <input type="text" class="input-field" id="cs-maintenance-title" data-setting="maintenance_title" maxlength="80">
+                        </div>
+                        <div class="input-group">
+                            <label for="cs-maintenance-text">Message</label>
+                            <textarea class="input-field" id="cs-maintenance-text" data-setting="maintenance_text" maxlength="280" rows="2"></textarea>
+                        </div>
+                    </section>
                 </div>
 
-                <div class="composer-actions">
-                    <span>After saving, the connection is verified live with YouTube automatically.</span>
-                    <button type="submit" class="btn btn-primary" id="yt-save-btn">Save cookies &amp; connect</button>
+                <div class="card admin-save-bar">
+                    <div class="admin-save-meta">
+                        <span id="cs-updated">Changes apply immediately after saving.</span>
+                    </div>
+                    <div class="admin-save-actions">
+                        <button class="btn btn-sm btn-secondary" type="button" id="cs-reset-btn">Reset to defaults</button>
+                        <button class="btn btn-sm btn-primary" type="submit" id="cs-save-btn">Save changes</button>
+                    </div>
                 </div>
             </form>
         </section>
 
-        <section class="card admin-how-card">
-            <h2 class="card-title"><span class="icon" aria-hidden="true">ℹ</span> How the connected account is used</h2>
-            <ul class="admin-how-list">
-                <li><strong>Every visitor's YouTube download</strong> (audio and video, single links and playlists) uses this cookie jar through yt-dlp.</li>
-                <li><strong>YouTube search, URL probing and playlist detection</strong> use it too, so the Discover tab works once an account is connected.</li>
-                <li><strong>Cookies rotated by YouTube</strong> during a download are merged back into the stored jar automatically.</li>
-                <li><strong>Disconnecting</strong> deletes the cookie file immediately; downloads fall back to anonymous requests.</li>
-            </ul>
+        <!-- ═══════════ QUEUE ═══════════ -->
+        <section class="admin-tabpanel" id="atab-queue" data-atab="queue" role="tabpanel" aria-labelledby="admin-tab-queue" hidden>
+            <section class="card">
+                <div class="section-heading">
+                    <div><span class="section-kicker">EVERY VISITOR</span><h2 class="card-title">Live download queue</h2></div>
+                    <div class="admin-status-actions">
+                        <button class="btn btn-sm btn-secondary" type="button" id="queue-refresh-btn">↻ Refresh</button>
+                        <button class="btn btn-sm btn-secondary" type="button" id="queue-clear-btn">Clear finished</button>
+                    </div>
+                </div>
+                <div class="admin-chip-row" id="queue-summary"></div>
+                <div id="queue-table" class="admin-table-wrap"><div class="admin-empty">Loading queue…</div></div>
+            </section>
         </section>
+
+        <!-- ═══════════ LIBRARY (Ghana Music cache) ═══════════ -->
+        <section class="admin-tabpanel" id="atab-library" data-atab="library" role="tabpanel" aria-labelledby="admin-tab-library" hidden>
+            <section class="card">
+                <div class="section-heading">
+                    <div><span class="section-kicker">GHANA MUSIC</span><h2 class="card-title">Library cache</h2></div>
+                    <button class="btn btn-sm btn-secondary" type="button" id="lib-refresh-btn">↻ Refresh</button>
+                </div>
+                <div class="admin-kv-row" id="lib-stats"></div>
+            </section>
+
+            <div class="admin-two-col">
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">JOBS</span><h2 class="card-title">Run a cache job</h2></div>
+                    </div>
+                    <p class="admin-lead">Jobs run in the background on the server. Only one job of each kind runs at a time.</p>
+                    <div class="admin-job-grid">
+                        <div class="admin-job">
+                            <div><strong>Refresh listings</strong><small>Scrape the newest listing pages for new songs.</small></div>
+                            <div class="admin-job-controls">
+                                <label><span>Pages</span><input type="number" class="input-field" id="lib-refresh-pages" min="1" max="10" value="3"></label>
+                                <button class="btn btn-sm btn-primary" type="button" data-lib-job="refresh">Run</button>
+                            </div>
+                        </div>
+                        <div class="admin-job">
+                            <div><strong>Fill MP3 links</strong><small>Visit song pages that still have no MP3 link.</small></div>
+                            <div class="admin-job-controls">
+                                <label><span>Limit</span><input type="number" class="input-field" id="lib-mp3-limit" min="1" max="200" value="25"></label>
+                                <button class="btn btn-sm btn-primary" type="button" data-lib-job="mp3">Run</button>
+                            </div>
+                        </div>
+                        <div class="admin-job">
+                            <div><strong>Deep cache</strong><small>Resume crawling deeper archive pages (slow).</small></div>
+                            <div class="admin-job-controls">
+                                <label><span>Pages</span><input type="number" class="input-field" id="lib-deep-pages" min="1" max="200" value="50"></label>
+                                <button class="btn btn-sm btn-primary" type="button" data-lib-job="deep">Run</button>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">STATUS</span><h2 class="card-title">Job activity</h2></div>
+                    </div>
+                    <div id="lib-jobs" class="admin-job-status"><div class="admin-empty">No jobs have run since the last restart.</div></div>
+                </section>
+            </div>
+        </section>
+
+        <!-- ═══════════ LOGS ═══════════ -->
+        <section class="admin-tabpanel" id="atab-logs" data-atab="logs" role="tabpanel" aria-labelledby="admin-tab-logs" hidden>
+            <section class="card">
+                <div class="section-heading">
+                    <div><span class="section-kicker">DIAGNOSTICS</span><h2 class="card-title">Logs &amp; activity</h2></div>
+                    <div class="admin-status-actions">
+                        <select class="input-field admin-inline-select" id="log-source" aria-label="Log source">
+                            <option value="app">Application log</option>
+                            <option value="out">Service output</option>
+                            <option value="err">Service errors</option>
+                            <option value="activity">Admin activity</option>
+                        </select>
+                        <select class="input-field admin-inline-select" id="log-lines" aria-label="Lines">
+                            <option value="60">60 lines</option>
+                            <option value="120" selected>120 lines</option>
+                            <option value="200">200 lines</option>
+                            <option value="300">300 lines</option>
+                        </select>
+                        <button class="btn btn-sm btn-secondary" type="button" id="log-refresh-btn">↻ Refresh</button>
+                        <button class="btn btn-sm btn-secondary" type="button" id="log-copy-btn">Copy</button>
+                        <button class="btn btn-sm btn-danger" type="button" id="log-clear-activity-btn" hidden>Clear activity</button>
+                    </div>
+                </div>
+                <div id="log-meta" class="admin-log-meta"></div>
+                <pre class="admin-log-view" id="log-view" tabindex="0">Loading…</pre>
+                <div id="activity-view" class="admin-activity" hidden></div>
+            </section>
+        </section>
+
+        <!-- ═══════════ SECURITY ═══════════ -->
+        <section class="admin-tabpanel" id="atab-security" data-atab="security" role="tabpanel" aria-labelledby="admin-tab-security" hidden>
+            <div class="admin-two-col">
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">ADMIN ACCESS</span><h2 class="card-title">Change admin password</h2></div>
+                    </div>
+                    <p class="admin-lead" id="sec-pw-summary">Loading…</p>
+                    <form id="sec-password-form" autocomplete="off">
+                        <input type="text" name="username" autocomplete="username" value="admin" hidden>
+                        <div class="input-group">
+                            <label for="sec-current-password">Current password</label>
+                            <input type="password" class="input-field" id="sec-current-password" autocomplete="current-password" required>
+                        </div>
+                        <div class="admin-form-grid-2">
+                            <div class="input-group">
+                                <label for="sec-new-password">New password</label>
+                                <input type="password" class="input-field" id="sec-new-password" autocomplete="new-password" minlength="10" maxlength="128" required>
+                            </div>
+                            <div class="input-group">
+                                <label for="sec-confirm-password">Confirm new password</label>
+                                <input type="password" class="input-field" id="sec-confirm-password" autocomplete="new-password" minlength="10" maxlength="128" required>
+                            </div>
+                        </div>
+                        <p class="admin-muted">At least 10 characters, with letters and numbers. Saving a new password signs out every other admin session. Stored as a PBKDF2-SHA256 hash (600,000 iterations) in <code>data/admin_auth.json</code>.</p>
+                        <div class="composer-actions">
+                            <span></span>
+                            <button type="submit" class="btn btn-primary" id="sec-password-btn">Update password</button>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="card">
+                    <div class="section-heading">
+                        <div><span class="section-kicker">SESSIONS &amp; DIAGNOSTICS</span><h2 class="card-title">Security status</h2></div>
+                    </div>
+                    <ul class="admin-kv" id="sec-diag"></ul>
+                    <div class="admin-divider"></div>
+                    <div class="admin-btn-stack">
+                        <button class="btn btn-sm btn-secondary" type="button" id="sec-revoke-btn">Sign out all other sessions</button>
+                        <button class="btn btn-sm btn-secondary" type="button" id="sec-reset-env-btn" hidden>Reset password to server <code>ADMIN_PASSWORD</code></button>
+                        <button class="btn btn-sm btn-danger" type="button" id="sec-logout-btn">Log out this browser</button>
+                    </div>
+                </section>
+            </div>
+        </section>
+
+        </div><!-- /.admin-panels -->
         {% endif %}
 
         <footer class="app-footer">

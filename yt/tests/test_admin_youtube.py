@@ -52,10 +52,12 @@ class _TempCookieMixin:
             "YTDLP_COOKIES_FILE": config.YTDLP_COOKIES_FILE,
             "ADMIN_PASSWORD": config.ADMIN_PASSWORD,
             "SITE_PASSWORD": config.SITE_PASSWORD,
+            "ADMIN_AUTH_FILE": config.ADMIN_AUTH_FILE,
         }
         config.YT_AUTH_COOKIE_FILE = os.path.join(self._tmp, "yt_cookies.txt")
         config.YT_AUTH_STATE_FILE = os.path.join(self._tmp, "yt_auth_state.json")
         config.YTDLP_COOKIES_FILE = os.path.join(self._tmp, "missing-cookies.txt")
+        config.ADMIN_AUTH_FILE = os.path.join(self._tmp, "admin_auth.json")
         app_module._ADMIN_FAILS.clear()
 
     def tearDown(self):
